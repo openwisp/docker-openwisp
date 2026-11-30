@@ -1,5 +1,6 @@
 """Check the restricted test entry point without starting containers."""
 
+import io
 import os
 import runpy
 import shutil
@@ -113,3 +114,50 @@ class CiEntrypointTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("make develop-runtests", result.stdout)
+
+    def test_make_forwards_selected_labels_to_runner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copy2(ROOT / "Makefile", root / "Makefile")
+            (root / ".env").touch()
+            for name, script in (
+                ("docker", "#!/bin/sh\nexit 0\n"),
+                ("runtests", '#!/bin/sh\nprintf "%s\\n" "$TEST_LABELS"\n'),
+            ):
+                path = root / name
+                path.write_text(script)
+                path.chmod(0o755)
+            result = subprocess.run(
+                ["make", "develop-runtests", "TEST_LABELS=TestExample"],
+                cwd=root,
+                env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}"},
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("\nTestExample\n", result.stdout)
+
+    def test_runner_validates_labels_from_make_environment(self):
+        with patch.object(sys, "argv", ["runtests"]):
+            with patch.dict(os.environ, {"TEST_LABELS": "invalid;command"}):
+                with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                    with patch("subprocess.call", return_value=0):
+                        with self.assertRaises(SystemExit) as result:
+                            runpy.run_path(str(ROOT / "runtests"), run_name="__main__")
+        self.assertEqual(result.exception.code, 2)
+        self.assertIn("Unsupported test argument", stderr.getvalue())
+
+    def test_runner_selects_labels_from_make_environment(self):
+        with patch.object(sys, "argv", ["runtests"]):
+            with patch.dict(os.environ, {"TEST_LABELS": "Test0Preconditions -v"}):
+                with patch("os.execvp", side_effect=SystemExit(0)) as execute:
+                    with self.assertRaises(SystemExit) as result:
+                        runpy.run_path(str(ROOT / "runtests"), run_name="__main__")
+        self.assertEqual(result.exception.code, 0)
+        self.assertEqual(
+            execute.call_args.args,
+            (
+                "make",
+                ["make", "develop-pythontests", "TEST_LABELS=Test0Preconditions -v"],
+            ),
+        )
