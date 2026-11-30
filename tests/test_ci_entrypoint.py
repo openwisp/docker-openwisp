@@ -14,6 +14,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent.parent
 
 
+@patch.dict(os.environ, {"TEST_LABELS": ""})
 class CiEntrypointTests(unittest.TestCase):
     def run_script(self, *arguments, status=0):
         with tempfile.TemporaryDirectory() as directory:
