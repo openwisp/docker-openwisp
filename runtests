@@ -3,6 +3,7 @@
 
 import ast
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -15,34 +16,47 @@ from openwisp_utils.test.runner import (
 
 def main():
     arguments = sys.argv[1:]
-    try:
-        matches, _ = parse_test_arguments(
-            arguments, TEST_CLASS_LABEL_PATTERN, ("-q", "-v", "-f")
-        )
-    except InvalidTestArgument as error:
-        print(error, file=sys.stderr)
-        return 2
-    labels = [match.group("class") for match in matches]
-    if labels:
-        # Read declarations without importing the test module, which connects to Docker.
-        tree = ast.parse(Path("tests/runtests.py").read_text())
-        classes = {
-            node.name
-            for node in tree.body
-            if isinstance(node, ast.ClassDef)
-            and any(
-                isinstance(base, ast.Attribute)
-                and isinstance(base.value, ast.Name)
-                and base.value.id == "unittest"
-                and base.attr == "TestCase"
-                for base in node.bases
+    ci_tests = ("tests/test_ci_entrypoint.py", "tests/test_ci_installer.py")
+    if len(arguments) == 1 and arguments[0] in ci_tests:
+        pattern = Path(arguments[0]).name
+    else:
+        try:
+            matches, _ = parse_test_arguments(
+                arguments, TEST_CLASS_LABEL_PATTERN, ("-q", "-v", "-f")
             )
-        }
-        if any(label not in classes for label in labels):
-            print("Unsupported test argument: non-test class", file=sys.stderr)
+        except InvalidTestArgument as error:
+            print(error, file=sys.stderr)
             return 2
-    os.execvp(
-        "make", ["make", "develop-pythontests", f"TEST_LABELS={' '.join(arguments)}"]
+        labels = [match.group("class") for match in matches]
+        if labels:
+            # Read declarations without importing the test module, which connects to Docker.
+            tree = ast.parse(Path("tests/runtests.py").read_text())
+            classes = {
+                node.name
+                for node in tree.body
+                if isinstance(node, ast.ClassDef)
+                and any(
+                    isinstance(base, ast.Attribute)
+                    and isinstance(base.value, ast.Name)
+                    and base.value.id == "unittest"
+                    and base.attr == "TestCase"
+                    for base in node.bases
+                )
+            }
+            if any(label not in classes for label in labels):
+                print("Unsupported test argument: non-test class", file=sys.stderr)
+                return 2
+            os.execvp(
+                "make", ["make", "develop-pythontests", f"TEST_LABELS={' '.join(arguments)}"]
+            )
+        status = subprocess.call(
+            ["make", "develop-pythontests", f"TEST_LABELS={' '.join(arguments)}"]
+        )
+        if status:
+            return status
+        pattern = "test_ci_*.py"
+    return subprocess.call(
+        [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", pattern]
     )
 
 

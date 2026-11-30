@@ -63,9 +63,6 @@ jobs:
           # The auto-install script uses production mode, so disable metrics explicitly.
           printf '\nMETRIC_COLLECTION=False\n' >> .env
 
-      - name: CI entry point tests
-        run: python -m unittest discover -s tests -p 'test_ci_*.py'
-
       - name: QA checks
         run: ./run-qa-checks
 

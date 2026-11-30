@@ -1,11 +1,14 @@
 """Check the restricted test entry point without starting containers."""
 
 import os
+import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -61,3 +64,52 @@ class CiEntrypointTests(unittest.TestCase):
 
     def test_returns_runner_status(self):
         self.assertEqual(self.run_script(status=17).returncode, 17)
+
+    def test_full_run_finishes_with_ci_tests(self):
+        with patch.object(sys, "argv", ["runtests"]):
+            with patch("os.execvp", side_effect=SystemExit(0)):
+                with patch("subprocess.call", return_value=0) as call:
+                    with self.assertRaises(SystemExit) as result:
+                        runpy.run_path(str(ROOT / "runtests"), run_name="__main__")
+        self.assertEqual(result.exception.code, 0)
+        self.assertEqual(
+            [item.args[0] for item in call.call_args_list],
+            [
+                ["make", "develop-pythontests", "TEST_LABELS="],
+                [
+                    sys.executable,
+                    "-m",
+                    "unittest",
+                    "discover",
+                    "-s",
+                    "tests",
+                    "-p",
+                    "test_ci_*.py",
+                ],
+            ],
+        )
+
+    def test_focused_ci_test_uses_entry_point(self):
+        with patch.object(sys, "argv", ["runtests", "tests/test_ci_installer.py"]):
+            with patch("subprocess.call", return_value=0) as call:
+                with self.assertRaises(SystemExit) as result:
+                    runpy.run_path(str(ROOT / "runtests"), run_name="__main__")
+        self.assertEqual(result.exception.code, 0)
+        self.assertEqual(
+            " ".join(call.call_args.args[0]),
+            f"{sys.executable} -m unittest discover -s tests -p test_ci_installer.py",
+        )
+
+    def test_extra_test_failure_is_reported(self):
+        with patch.object(sys, "argv", ["runtests"]):
+            with patch("subprocess.call", side_effect=[0, 1]):
+                with self.assertRaises(SystemExit) as result:
+                    runpy.run_path(str(ROOT / "runtests"), run_name="__main__")
+        self.assertEqual(result.exception.code, 1)
+
+    def test_make_runtests_target_is_not_shadowed_by_the_entry_point(self):
+        result = subprocess.run(
+            ["make", "-n", "runtests"], cwd=ROOT, capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("make develop-runtests", result.stdout)
