@@ -43,5 +43,8 @@ class AptCacheTest(unittest.TestCase):
             self.assertEqual(result.stdout, b"")
             self.assertEqual(result.stderr, b"")
             self.assertTrue((root / ".cache/apt-ci/staging/partial").is_dir())
-            self.assertIn(f"{directory}/.cache/apt-ci/staging/", config.read_text())
-            self.assertIn("Keep-Downloaded-Packages", config.read_text())
+            self.assertEqual(
+                config.read_text(),
+                f'Dir::Cache::archives "{directory}/.cache/apt-ci/staging/";\n'
+                'Binary::apt::APT::Keep-Downloaded-Packages "true";\n',
+            )
