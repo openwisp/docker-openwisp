@@ -80,7 +80,7 @@ jobs:
           printf '\nMETRIC_COLLECTION=False\n' >> .env
 
       - name: CI entry point tests
-        run: python -m unittest discover -s tests -p 'test_ci_*.py'
+        run: ./runtests --ci-tests
 
       - name: QA checks
         run: ./run-qa-checks

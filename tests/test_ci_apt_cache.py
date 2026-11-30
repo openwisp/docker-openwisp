@@ -26,7 +26,11 @@ class AptCacheTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             sudo = root / "sudo"
-            sudo.write_text('#!/bin/sh\ncat > "$APT_CONFIG"\n')
+            sudo.write_text(
+                '#!/bin/sh\n[ "$#" -eq 2 ] && [ "$1" = tee ] && '
+                '[ "$2" = /etc/apt/apt.conf.d/99-openwisp-cache ] || exit 1\n'
+                'cat > "$APT_CONFIG"\n'
+            )
             sudo.chmod(0o755)
             config = root / "apt.conf"
             result = subprocess.run(

@@ -3,6 +3,7 @@
 
 import ast
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -15,6 +16,21 @@ from openwisp_utils.test.runner import (
 
 def main():
     arguments = sys.argv[1:]
+    if not arguments or arguments == ["--ci-tests"]:
+        status = subprocess.call(
+            [
+                sys.executable,
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                "tests",
+                "-p",
+                "test_ci_*.py",
+            ]
+        )
+        if status or arguments:
+            return status
     try:
         matches, _ = parse_test_arguments(
             arguments, TEST_CLASS_LABEL_PATTERN, ("-q", "-v", "-f")
