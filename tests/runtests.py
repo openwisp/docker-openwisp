@@ -2703,6 +2703,61 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
             self.assertEqual(stderr_tail, "b" * 4000)
             self.assertEqual(log.read_text(), output + error)
 
+    @mock.patch.object(FunctionalTestUtils, "get_browser_logs")
+    def test_console_error_check_ignores_django_admin_unload_warning(self, get_logs):
+        utils = FunctionalTestUtils()
+        utils.base_driver = mock.sentinel.driver
+        source = (
+            "https://dashboard.openwisp.org/static/admin/js/admin/"
+            "RelatedObjectLookups.js"
+        )
+        warning = (
+            "Permissions policy violation: unload is not allowed in this document."
+        )
+        error = f"{source} 215 Uncaught TypeError: popup is not a function"
+        get_logs.return_value = [
+            {"level": "SEVERE", "message": f"{source} 214 {warning}"},
+            {"level": "SEVERE", "message": f"{source} 214:7 {warning}"},
+            {"level": "WARNING", "message": "An ordinary warning"},
+            {"level": "SEVERE", "message": error},
+        ]
+        self.assertEqual(
+            utils.console_error_check(),
+            [error],
+            "Only the exact Django admin unload policy warning should be ignored.",
+        )
+        get_logs.assert_called_once_with(driver=mock.sentinel.driver)
+
+    @mock.patch.object(FunctionalTestUtils, "get_browser_logs")
+    def test_console_error_check_keeps_other_policy_and_javascript_errors(
+        self, get_logs
+    ):
+        utils = FunctionalTestUtils()
+        utils.base_driver = mock.sentinel.driver
+        source = (
+            "https://dashboard.openwisp.org/static/admin/js/admin/"
+            "RelatedObjectLookups.js"
+        )
+        warning = (
+            "Permissions policy violation: unload is not allowed in this document."
+        )
+        messages = [
+            f"https://dashboard.openwisp.org/static/app.js 214 {warning}",
+            f"{source} 214 Permissions policy violation: "
+            "camera is not allowed in this document.",
+            f"{source} 214 Uncaught Error: {warning}",
+            f"{source} 214 {warning} Additional error",
+            "Uncaught ReferenceError: missing is not defined",
+        ]
+        get_logs.return_value = [
+            {"level": "SEVERE", "message": message} for message in messages
+        ]
+        self.assertEqual(
+            utils.console_error_check(),
+            messages,
+            "Other scripts, policy violations and JavaScript errors must stay visible.",
+        )
+
 
 class TestOpenVPN(unittest.TestCase):
     def test_crl_refresh_checks_expiry_and_last_modified(self):
