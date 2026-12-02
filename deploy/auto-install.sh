@@ -1,10 +1,7 @@
 #!/bin/bash
 
 export DEBIAN_FRONTEND=noninteractive
-export INSTALL_PATH=/opt/openwisp/docker-openwisp
-export LOG_FILE=/opt/openwisp/autoinstall.log
-export ENV_USER=/opt/openwisp/config.env
-export ENV_BACKUP=/opt/openwisp/backup.env
+export USER_INSTALL_PATH=/opt/openwisp
 export GIT_PATH=${GIT_PATH:-https://github.com/openwisp/docker-openwisp.git}
 
 # Terminal colors
@@ -14,17 +11,34 @@ export YLW='\033[1;33m'
 export BLU='\033[1;34m'
 export NON='\033[0m'
 
-start_step() { printf '\e[1;34m%-70s\e[m' "$1" && echo "$1" &>>$LOG_FILE; }
+start_step() { printf '\e[1;34m%-70s\e[m' "$1" && echo "$1" &>>"$LOG_FILE"; }
 report_ok() { echo -e ${GRN}" done"${NON}; }
 report_error() { echo -e ${RED}" error"${NON}; }
-get_env() { grep "^$1" "$2" | cut -d'=' -f 2-50; }
+# Match the variable name exactly to avoid reading similarly named settings.
+get_env() { grep "^$1=" "$2" | cut -d'=' -f 2-50; }
+# Update values without evaluating configuration or user input as shell code.
 set_env() {
-	line=$(grep -n "^$1=" $INSTALL_PATH/.env)
-	if [ -z "$line" ]; then
-		echo "$1=$2" >>$INSTALL_PATH/.env
+	local env_file=$INSTALL_PATH/.env
+	local temp_file
+	# Append only absent variables, preserving existing configuration entries.
+	if ! grep -q "^$1=" "$env_file"; then
+		# Separate the assignment from an unterminated final configuration line.
+		if [[ -s "$env_file" && -n "$(tail -c 1 "$env_file")" ]]; then
+			printf '\n' >>"$env_file"
+		fi
+		printf '%s=%s\n' "$1" "$2" >>"$env_file"
 	else
-		line_number=$(echo $line | cut -f1 -d:)
-		eval $(echo "awk -i inplace 'NR=="${line_number}" {\$0=\"${1}=${2}\"}1' $INSTALL_PATH/.env")
+		# Rewrite the file to keep values literal and avoid evaluating user input.
+		temp_file=$(mktemp "$env_file.XXXXXX")
+		while IFS= read -r env_line || [ -n "$env_line" ]; do
+			if [[ "$env_line" == "$1="* ]]; then
+				printf '%s=%s\n' "$1" "$2"
+			else
+				printf '%s\n' "$env_line"
+			fi
+		done <"$env_file" >"$temp_file"
+		chmod --reference="$env_file" "$temp_file"
+		mv "$temp_file" "$env_file"
 	fi
 }
 
@@ -38,10 +52,10 @@ check_status() {
 
 # Returns true if the backup .env exists and contains app secrets
 has_backup_with_secrets() {
-	[[ -f "$ENV_BACKUP" ]] && \
-	[[ -n "$(get_env "DB_USER" "$ENV_BACKUP")" ]] && \
-	[[ -n "$(get_env "DB_PASS" "$ENV_BACKUP")" ]] && \
-	[[ -n "$(get_env "DJANGO_SECRET_KEY" "$ENV_BACKUP")" ]]
+	[[ -f "$ENV_BACKUP" ]] &&
+		[[ -n "$(get_env "DB_USER" "$ENV_BACKUP")" ]] &&
+		[[ -n "$(get_env "DB_PASS" "$ENV_BACKUP")" ]] &&
+		[[ -n "$(get_env "DJANGO_SECRET_KEY" "$ENV_BACKUP")" ]]
 }
 
 error_msg() {
@@ -62,7 +76,7 @@ error_msg_with_continue() {
 
 apt_dependenices_setup() {
 	start_step "Setting up dependencies..."
-	apt --yes install python3 python3-pip git python3-dev gawk libffi-dev libssl-dev gcc make curl jq &>>$LOG_FILE
+	apt --yes install python3 python3-pip git python3-dev gawk libffi-dev libssl-dev gcc make curl jq &>>"$LOG_FILE"
 	check_status $? "Python dependencies installation failed."
 }
 
@@ -80,8 +94,8 @@ setup_docker() {
 	if [ $? -eq 0 ]; then
 		report_ok
 	else
-		curl -fsSL 'https://get.docker.com' -o '/opt/openwisp/get-docker.sh' &>>$LOG_FILE
-		sh '/opt/openwisp/get-docker.sh' &>>$LOG_FILE
+		curl -fsSL 'https://get.docker.com' -o "${USER_INSTALL_PATH}/get-docker.sh" &>>"$LOG_FILE"
+		sh "${USER_INSTALL_PATH}/get-docker.sh" &>>"$LOG_FILE"
 		docker info &>/dev/null
 		check_status $? "Docker installation failed."
 	fi
@@ -90,9 +104,9 @@ setup_docker() {
 download_docker_openwisp() {
 	local openwisp_version="$1"
 	start_step "Downloading docker-openwisp..."
-	if [[ -f $INSTALL_PATH/.env ]]; then
-		mv $INSTALL_PATH/.env $ENV_BACKUP &>>$LOG_FILE
-		rm -rf $INSTALL_PATH &>>$LOG_FILE
+	if [[ -f "$INSTALL_PATH/.env" ]]; then
+		mv "$INSTALL_PATH/.env" "$ENV_BACKUP" &>>"$LOG_FILE"
+		rm -rf "$INSTALL_PATH" &>>"$LOG_FILE"
 	fi
 	if [ -z "$GIT_BRANCH" ]; then
 		if [[ "$openwisp_version" == "edge" ]]; then
@@ -102,7 +116,7 @@ download_docker_openwisp() {
 		fi
 	fi
 
-	git clone $GIT_PATH $INSTALL_PATH --depth 1 --branch $GIT_BRANCH &>>$LOG_FILE
+	git clone "$GIT_PATH" "$INSTALL_PATH" --depth 1 --branch "$GIT_BRANCH" &>>"$LOG_FILE"
 }
 
 setup_docker_openwisp() {
@@ -141,15 +155,14 @@ setup_docker_openwisp() {
 		echo -ne ${GRN}"(5/5) Use Let's Encrypt SSL? (y/N, blank for no): "${NON}
 		read use_letsencrypt
 	else
-		cp $env_path $ENV_USER &>>$LOG_FILE
+		cp "$env_path" "$ENV_USER" &>>"$LOG_FILE"
 	fi
 	echo ""
 
 	download_docker_openwisp "$openwisp_version"
 
-	cd $INSTALL_PATH &>>$LOG_FILE
+	cd "$INSTALL_PATH" &>>"$LOG_FILE"
 	check_status $? "docker-openwisp download failed."
-	set_env "OPENWISP_VERSION" "$openwisp_version"
 
 	if [[ ! -f "$env_path" ]]; then
 		# Dashboard Domain
@@ -160,12 +173,12 @@ setup_docker_openwisp() {
 		else
 			set_env "API_DOMAIN" "$api_domain"
 		fi
-		# Use Radius
-		if [[ -z "$USE_OPENWISP_RADIUS" ]]; then
-			set_env "USE_OPENWISP_RADIUS" "Yes"
-		else
-			set_env "USE_OPENWISP_RADIUS" "No"
-		fi
+		# Respect an explicit Radius setting and enable it by default for new installs.
+		case "${USE_OPENWISP_RADIUS-True}" in
+		True) set_env "USE_OPENWISP_RADIUS" "True" ;;
+		False) set_env "USE_OPENWISP_RADIUS" "False" ;;
+		*) error_msg "USE_OPENWISP_RADIUS must be True or False." ;;
+		esac
 		# VPN domain
 		if [[ -z "$vpn_domain" ]]; then
 			set_env "VPN_DOMAIN" "openvpn.${domain}"
@@ -185,8 +198,8 @@ setup_docker_openwisp() {
 				set_env "$config" "$value"
 			done
 		else
-			python3 $INSTALL_PATH/build.py change-secret-key >/dev/null
-			python3 $INSTALL_PATH/build.py change-database-credentials >/dev/null
+			python3 "$INSTALL_PATH/build.py" change-secret-key >/dev/null
+			python3 "$INSTALL_PATH/build.py" change-database-credentials >/dev/null
 		fi
 		# SSL Configuration
 		use_letsencrypt_lower=$(echo "$use_letsencrypt" | tr '[:upper:]' '[:lower:]')
@@ -200,37 +213,63 @@ setup_docker_openwisp() {
 		set_env "POSTFIX_ALLOWED_SENDER_DOMAINS" "$hostname"
 		set_env "POSTFIX_MYHOSTNAME" "$hostname"
 	else
-		mv $ENV_USER $INSTALL_PATH/.env &>>$LOG_FILE
-		rm -rf $ENV_USER &>>$LOG_FILE
+		mv "$ENV_USER" "$INSTALL_PATH/.env" &>>"$LOG_FILE"
+		rm -rf "$ENV_USER" &>>"$LOG_FILE"
 	fi
+	# The selected version takes precedence over a supplied .env image tag.
+	set_env "OPENWISP_VERSION" "$openwisp_version"
+	set_env "DEV_MODE" "False"
 
 	start_step "Configuring docker-openwisp..."
 	report_ok
 	start_step "Starting images docker-openwisp (this will take a while)..."
-	make start -C $INSTALL_PATH/ &>>$LOG_FILE
+	make start -C "$INSTALL_PATH/" &>>"$LOG_FILE"
 	check_status $? "Starting openwisp failed."
 }
 
 upgrade_docker_openwisp() {
+	local compose_version
+	if ! compose_version=$(docker compose version --short 2>>"$LOG_FILE") ||
+		! dpkg --compare-versions "${compose_version#v}" ge 2.33.1; then
+		error_msg "Docker Compose 2.33.1 or later is required. Upgrade the Docker Compose plugin and retry."
+	fi
 	echo -e ${GRN}"\nOpenWISP Configuration:"${NON}
 	get_version_from_user
 	echo ""
 
 	download_docker_openwisp "$openwisp_version"
 
-	cd $INSTALL_PATH &>>$LOG_FILE
+	cd "$INSTALL_PATH" &>>"$LOG_FILE"
 	check_status $? "docker-openwisp download failed."
-	set_env "OPENWISP_VERSION" "$openwisp_version"
 
 	start_step "Configuring docker-openwisp..."
-	for config in $(grep '=' $ENV_BACKUP | cut -f1 -d'='); do
-		value=$(get_env "$config" "$ENV_BACKUP")
-		set_env "$config" "$value"
-	done
+	# Copy settings from the backup and ignore comments or invalid lines.
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		[[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+		set_env "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+	done <"$ENV_BACKUP"
+	# Apply the selected version last so the backup cannot restore the old image tag.
+	set_env "OPENWISP_VERSION" "$openwisp_version"
+	set_env "DEV_MODE" "False"
 	report_ok
 
+	# Download before shutdown so image pulls do not extend service downtime.
+	if [[ "${SKIP_PULL:-false}" == "false" ]]; then
+		start_step "Downloading OpenWISP images..."
+		make pull -C "$INSTALL_PATH/" &>>"$LOG_FILE"
+		check_status $? "Downloading OpenWISP images failed."
+		# make pull excludes dependencies. Match startup's reuse of cached images.
+		start_step "Downloading dependency images..."
+		docker compose pull --ignore-buildable --policy missing &>>"$LOG_FILE"
+		check_status $? "Downloading dependency images failed."
+	fi
+	# Recreate networks as well as containers when upgrade settings change.
+	start_step "Stopping OpenWISP services..."
+	docker compose down &>>"$LOG_FILE"
+	check_status $? "Stopping OpenWISP services failed."
+
 	start_step "Starting images docker-openwisp (this will take a while)..."
-	make start -C $INSTALL_PATH/ &>>$LOG_FILE
+	make start -C "$INSTALL_PATH/" SKIP_PULL=true &>>"$LOG_FILE"
 	check_status $? "Starting openwisp failed."
 }
 
@@ -278,8 +317,8 @@ init_setup() {
 		echo -e "  - Root privileges"
 		echo -e "  - Supported systems"
 		echo -e "    - Debian: 11, 12 & 13"
-		echo -e "    - Ubuntu 22.04 & 24.04"
-		echo -e ${YLW}"\nYou can use -u\--upgrade if you are upgrading from an older version.\n"${NON}
+		echo -e "    - Ubuntu 22.04, 24.04 & 26.04"
+		echo -e ${YLW}"\nUse -u, --upgrade [path] to upgrade an existing installation.\n"${NON}
 	fi
 
 	if [ "$EUID" -ne 0 ]; then
@@ -287,19 +326,19 @@ init_setup() {
 		exit 1
 	fi
 
-	mkdir -p /opt/openwisp
-	echo "" >$LOG_FILE
+	mkdir -p "$USER_INSTALL_PATH"
+	echo "" >"$LOG_FILE"
 
 	start_step "Checking your system capabilities..."
-	apt update &>>$LOG_FILE
-	apt -qq --yes install lsb-release &>>$LOG_FILE
+	apt update &>>"$LOG_FILE"
+	apt -qq --yes install lsb-release &>>"$LOG_FILE"
 	system_id=$(lsb_release --id --short)
 	system_release=$(lsb_release --release --short)
 	incompatible_message="$system_id $system_release is not supported. Installation might fail, continue anyway? (Y/n): "
 
 	if [[ "$system_id" == "Debian" || "$system_id" == "Ubuntu" ]]; then
 		case "$system_release" in
-		22.04 | 24.04 | 11 | 12 | 13)
+		22.04 | 24.04 | 26.04 | 11 | 12 | 13)
 			if [[ "$1" == "upgrade" ]]; then
 				report_ok && upgrade_debian
 			else
@@ -326,10 +365,10 @@ init_help() {
 	echo -e "  - Root privileges"
 	echo -e "  - Supported systems"
 	echo -e "    - Debian: 11, 12 & 13"
-	echo -e "    - Ubuntu 22.04 & 24.04\n"
-	echo -e "  -i\--install : (default) Install OpenWISP"
-	echo -e "  -u\--upgrade : Change OpenWISP version already setup with this script"
-	echo -e "  -h\--help    : See this help message"
+	echo -e "    - Ubuntu 22.04, 24.04 & 26.04\n"
+	echo -e "  -i, --install [path]: (default) Install OpenWISP. Default path is /opt/openwisp"
+	echo -e "  -u, --upgrade [path]: Change an OpenWISP installation deployed with this script"
+	echo -e "  -h, --help: See this help message"
 	echo -e ${NON}
 }
 
@@ -341,8 +380,22 @@ while test $# != 0; do
 	-h | --help) action='help' ;;
 	*) action='help' ;;
 	esac
+	case "$1" in
+	-i | --install | -u | --upgrade)
+		if [[ -n "$2" && "$2" != -* ]]; then
+			USER_INSTALL_PATH=$(realpath -m "$2")
+			shift
+		fi
+		;;
+	esac
 	shift
 done
+
+# Define dependent paths after the installation path is decided.
+export INSTALL_PATH="${USER_INSTALL_PATH}/docker-openwisp"
+export LOG_FILE="${USER_INSTALL_PATH}/autoinstall.log"
+export ENV_USER="${USER_INSTALL_PATH}/config.env"
+export ENV_BACKUP="${USER_INSTALL_PATH}/backup.env"
 
 ## Init script
 if [[ "$action" == "help" ]]; then

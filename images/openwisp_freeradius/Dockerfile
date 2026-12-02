@@ -1,4 +1,4 @@
-FROM freeradius/freeradius-server:3.2.8-alpine
+FROM freeradius/freeradius-server:3.2.10-alpine
 
 # hadolint ignore=DL3018
 RUN apk add --no-cache --update \
@@ -33,5 +33,4 @@ ENV TZ=UTC \
     DB_SSLROOTCERT=None \
     DB_OPTIONS={} \
     DASHBOARD_INTERNAL=dashboard.internal \
-    API_INTERNAL=api.internal \
-    DEBUG_MODE=False
+    API_INTERNAL=api.internal

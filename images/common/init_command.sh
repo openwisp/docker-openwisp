@@ -23,23 +23,21 @@ elif [ "$MODULE_NAME" = 'postfix' ]; then
 	rsyslogd -n
 elif [ "$MODULE_NAME" = 'freeradius' ]; then
 	wait_nginx_services
-	if [ "$DEBUG_MODE" = 'False' ]; then
-		source docker-entrypoint.sh
-	else
+	configure_freeradius_ipv6
+	if [ "$FREERADIUS_DEBUG_MODE" = 'True' ]; then
 		source docker-entrypoint.sh -X
+	else
+		source docker-entrypoint.sh
 	fi
 elif [ "$MODULE_NAME" = 'openvpn' ]; then
-	if [[ -z "$VPN_DOMAIN" ]]; then exit; fi
+	if [ -z "$VPN_DOMAIN" ]; then exit; fi
+	. ./openvpn_utils.sh
 	wait_nginx_services
 	openvpn_preconfig
 	openvpn_config
 	openvpn_config_download
 	crl_download
-	echo "*/1 * * * * sh /openvpn.sh" | crontab -
-	(
-		crontab -l
-		echo "0 0 * * * sh /revokelist.sh"
-	) | crontab -
+	crontab /openvpn.crontab
 	crond
 	# Schedule send topology script only when
 	# network topology module is enabled.
@@ -55,18 +53,35 @@ elif [ "$MODULE_NAME" = 'openvpn' ]; then
 elif [ "$MODULE_NAME" = 'nginx' ]; then
 	rm -rf /etc/nginx/conf.d/default.conf
 	if [ "$NGINX_CUSTOM_FILE" = 'True' ]; then
-		nginx -g 'daemon off;'
+		exec nginx -g 'daemon off;'
 	fi
+	configure_nginx_ipv6
 	# Expand escape sequences in the optional events block so it can be injected
 	# correctly into the nginx configuration template.
 	NGINX_EVENTS_BLOCK=$(printf "%b" "${NGINX_EVENTS_BLOCK:-}")
 	export NGINX_EVENTS_BLOCK
+	NGINX_REAL_IP_BLOCK=""
+	# Disable glob expansion and trust X-Forwarded-For only from valid proxy IPs.
+	set -f
+	for proxy in $(printf "%s" "${NGINX_TRUSTED_PROXIES:-}" | tr ',' ' '); do
+		if ! python3 -c 'import ipaddress, sys; ipaddress.ip_network(sys.argv[1], strict=False)' "$proxy" >/dev/null 2>&1; then
+			echo "ERROR: invalid NGINX_TRUSTED_PROXIES entry: ${proxy}" >&2
+			exit 1
+		fi
+		NGINX_REAL_IP_BLOCK="${NGINX_REAL_IP_BLOCK}set_real_ip_from ${proxy};\n    "
+	done
+	set +f
+	if [ -n "$NGINX_REAL_IP_BLOCK" ]; then
+		NGINX_REAL_IP_BLOCK="${NGINX_REAL_IP_BLOCK}real_ip_header X-Forwarded-For;\n    real_ip_recursive on;"
+	fi
+	NGINX_REAL_IP_BLOCK=$(printf "%b" "$NGINX_REAL_IP_BLOCK")
+	export NGINX_REAL_IP_BLOCK
 	# Use a sentinel value when the variable is unset. Since envsubst cannot
 	# conditionally omit directives, we later remove any line containing this
 	# sentinel from the generated nginx.conf.
 	export NGINX_WORKER_RLIMIT_NOFILE="${NGINX_WORKER_RLIMIT_NOFILE:-__UNSET__}"
 	envsubst </etc/nginx/nginx.template.conf >/etc/nginx/nginx.conf
-    # Remove incomplete worker_rlimit_nofile directives if env var is unset or empty
+	# Remove incomplete worker_rlimit_nofile directives if env var is unset or empty
 	sed -i '/__UNSET__/d; /^worker_rlimit_nofile *$/d; /^[[:space:]]*$/d' /etc/nginx/nginx.conf
 	envsubst_create_config /etc/nginx/openwisp.internal.template.conf internal INTERNAL
 	if [ "$SSL_CERT_MODE" = 'Yes' ]; then
@@ -79,51 +94,24 @@ elif [ "$MODULE_NAME" = 'nginx' ]; then
 	nginx -g 'daemon off;'
 elif [ "$MODULE_NAME" = 'celery' ]; then
 	python services.py database redis dashboard
-	echo "Starting the 'default' celery worker"
-	celery -A openwisp worker -l ${DJANGO_LOG_LEVEL} --queues celery \
-		-n celery@%h --logfile /opt/openwisp/logs/celery.log \
-		--pidfile /opt/openwisp/celery.pid --detach \
-		${OPENWISP_CELERY_COMMAND_FLAGS}
-
-	if [ "$USE_OPENWISP_CELERY_NETWORK" = "True" ]; then
-		echo "Starting the 'network' celery worker"
-		celery -A openwisp worker -l ${DJANGO_LOG_LEVEL} --queues network \
-			-n network@%h --logfile /opt/openwisp/logs/celery_network.log \
-			--pidfile /opt/openwisp/celery_network.pid --detach \
-			${OPENWISP_CELERY_NETWORK_COMMAND_FLAGS}
-	fi
-
-	if [[ "$USE_OPENWISP_FIRMWARE" == "True" && "$USE_OPENWISP_CELERY_FIRMWARE" == "True" ]]; then
-		echo "Starting the 'firmware_upgrader' celery worker"
-		celery -A openwisp worker -l ${DJANGO_LOG_LEVEL} --queues firmware_upgrader \
-			-n firmware_upgrader@%h --logfile /opt/openwisp/logs/celery_firmware_upgrader.log \
-			--pidfile /opt/openwisp/celery_firmware_upgrader.pid --detach \
-			${OPENWISP_CELERY_FIRMWARE_COMMAND_FLAGS}
-	fi
-	sleep 1s
-	tail -f /opt/openwisp/logs/*
+	source celery_supervisor.sh
+	generate_celery_supervisor_config /opt/openwisp/supervisor/conf.d/workers.conf
+	# Keep Supervisor as PID 1 so it receives Docker stop signals.
+	exec supervisord --nodaemon
 elif [ "$MODULE_NAME" = 'celery_monitoring' ]; then
 	python services.py database redis dashboard
 	if [[ "$USE_OPENWISP_MONITORING" == "True" && "$USE_OPENWISP_CELERY_MONITORING" == 'True' ]]; then
-		echo "Starting the 'monitoring' celery worker"
-		celery -A openwisp worker -l ${DJANGO_LOG_LEVEL} --queues monitoring \
-			-n monitoring@%h --logfile /opt/openwisp/logs/celery_monitoring.log \
-			--pidfile /opt/openwisp/celery_monitoring.pid --detach \
-			${OPENWISP_CELERY_MONITORING_COMMAND_FLAGS}
-		echo "Starting the 'monitoring_checks' celery worker"
-		celery -A openwisp worker -l ${DJANGO_LOG_LEVEL} --queues monitoring_checks \
-			-n monitoring_checks@%h --logfile /opt/openwisp/logs/celery_monitoring_checks.log \
-			--pidfile /opt/openwisp/celery_monitoring_checks.pid --detach \
-			${OPENWISP_CELERY_MONITORING_CHECKS_COMMAND_FLAGS}
-		sleep 1s
-		tail -f /opt/openwisp/logs/*
+		source celery_supervisor.sh
+		generate_celery_supervisor_config /opt/openwisp/supervisor/conf.d/workers.conf
+		# Keep Supervisor as PID 1 so it receives Docker stop signals.
+		exec supervisord --nodaemon
 	else
 		echo "Monitoring queues are not activated, exiting."
 	fi
 elif [ "$MODULE_NAME" = 'celerybeat' ]; then
 	rm -rf celerybeat.pid
 	python services.py database redis dashboard
-	celery -A openwisp beat -l ${DJANGO_LOG_LEVEL}
+	exec celery -A openwisp beat -l ${DJANGO_LOG_LEVEL}
 else
 	python services.py database redis dashboard
 	start_uwsgi

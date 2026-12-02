@@ -12,12 +12,14 @@ x-celery-depends-on: &celery-depends-on
 
 services:
   dashboard:
-    image: openwisp/openwisp-dashboard:${OPENWISP_VERSION:-edge}
+    image: ${IMAGE_REGISTRY:-docker.io}/${IMAGE_NAMESPACE:-${IMAGE_OWNER:-openwisp}}/openwisp-dashboard:${OPENWISP_VERSION:-edge}
     restart: always
     build:
       context: images
       dockerfile: openwisp_dashboard/Dockerfile
       args:
+        IMAGE_REGISTRY: ${IMAGE_REGISTRY:-docker.io}
+        IMAGE_NAMESPACE: ${IMAGE_NAMESPACE:-${IMAGE_OWNER:-openwisp}}
         DASHBOARD_APP_PORT: 8000
         OPENWISP_VERSION: ${OPENWISP_VERSION:-edge}
     env_file:
@@ -28,8 +30,8 @@ services:
       - openwisp_private_storage:/opt/openwisp/private
       - openwisp_ssh:/home/openwisp/.ssh
       - influxdb_data:/var/lib/influxdb
-      - ./customization/configuration/django/:/opt/openwisp/openwisp/configuration:ro
-      - ./customization/theme:/opt/openwisp/static_custom:ro
+      - ./customization/configuration/django/:/opt/openwisp/openwisp/configuration:ro,z
+      - ./customization/theme:/opt/openwisp/static_custom:ro,z
     depends_on:
       - postgres
       - redis
@@ -37,12 +39,14 @@ services:
       - influxdb
 
   api:
-    image: openwisp/openwisp-api:${OPENWISP_VERSION:-edge}
+    image: ${IMAGE_REGISTRY:-docker.io}/${IMAGE_NAMESPACE:-${IMAGE_OWNER:-openwisp}}/openwisp-api:${OPENWISP_VERSION:-edge}
     restart: always
     build:
       context: images
       dockerfile: openwisp_api/Dockerfile
       args:
+        IMAGE_REGISTRY: ${IMAGE_REGISTRY:-docker.io}
+        IMAGE_NAMESPACE: ${IMAGE_NAMESPACE:-${IMAGE_OWNER:-openwisp}}
         API_APP_PORT: 8001
         OPENWISP_VERSION: ${OPENWISP_VERSION:-edge}
     env_file:
@@ -51,30 +55,34 @@ services:
       - influxdb_data:/var/lib/influxdb
       - openwisp_media:/opt/openwisp/media
       - openwisp_private_storage:/opt/openwisp/private
-      - ./customization/configuration/django/:/opt/openwisp/openwisp/configuration:ro
+      - ./customization/configuration/django/:/opt/openwisp/openwisp/configuration:ro,z
     depends_on:
       - postgres
       - redis
       - dashboard
 
   websocket:
-    image: openwisp/openwisp-websocket:${OPENWISP_VERSION:-edge}
+    image: ${IMAGE_REGISTRY:-docker.io}/${IMAGE_NAMESPACE:-${IMAGE_OWNER:-openwisp}}/openwisp-websocket:${OPENWISP_VERSION:-edge}
     restart: always
     build:
       context: images
       dockerfile: openwisp_websocket/Dockerfile
       args:
+        IMAGE_REGISTRY: ${IMAGE_REGISTRY:-docker.io}
+        IMAGE_NAMESPACE: ${IMAGE_NAMESPACE:-${IMAGE_OWNER:-openwisp}}
         WEBSOCKET_APP_PORT: 8002
         OPENWISP_VERSION: ${OPENWISP_VERSION:-edge}
     env_file:
       - .env
     volumes:
-      - ./customization/configuration/django/:/opt/openwisp/openwisp/configuration:ro
+      - ./customization/configuration/django/:/opt/openwisp/openwisp/configuration:ro,z
     depends_on:
       - dashboard
 
   celery:
-    image: openwisp/openwisp-dashboard:${OPENWISP_VERSION:-edge}
+    image: ${IMAGE_REGISTRY:-docker.io}/${IMAGE_NAMESPACE:-${IMAGE_OWNER:-openwisp}}/openwisp-dashboard:${OPENWISP_VERSION:-edge}
+    # Keep this longer than Supervisor's stopwaitsecs to let it reap workers and exit.
+    stop_grace_period: 120s
     restart: always
     environment:
       - MODULE_NAME=celery
@@ -82,59 +90,65 @@ services:
       - openwisp_media:/opt/openwisp/media
       - openwisp_private_storage:/opt/openwisp/private
       - openwisp_ssh:/home/openwisp/.ssh
-      - ./customization/configuration/django/:/opt/openwisp/openwisp/configuration:ro
+      - ./customization/configuration/django/:/opt/openwisp/openwisp/configuration:ro,z
     env_file:
       - .env
     <<: *celery-depends-on
     network_mode: "${CELERY_SERVICE_NETWORK_MODE-service:openvpn}"
 
   celery_monitoring:
-    image: openwisp/openwisp-dashboard:${OPENWISP_VERSION:-edge}
+    image: ${IMAGE_REGISTRY:-docker.io}/${IMAGE_NAMESPACE:-${IMAGE_OWNER:-openwisp}}/openwisp-dashboard:${OPENWISP_VERSION:-edge}
+    # Keep this longer than Supervisor's stopwaitsecs to let it reap workers and exit.
+    stop_grace_period: 120s
     restart: always
     environment:
       - MODULE_NAME=celery_monitoring
     volumes:
       - openwisp_media:/opt/openwisp/media
       - openwisp_private_storage:/opt/openwisp/private
-      - ./customization/configuration/django/:/opt/openwisp/openwisp/configuration:ro
+      - ./customization/configuration/django/:/opt/openwisp/openwisp/configuration:ro,z
     env_file:
       - .env
     <<: *celery-depends-on
     network_mode: "${CELERY_SERVICE_NETWORK_MODE-service:openvpn}"
 
   celerybeat:
-    image: openwisp/openwisp-dashboard:${OPENWISP_VERSION:-edge}
+    image: ${IMAGE_REGISTRY:-docker.io}/${IMAGE_NAMESPACE:-${IMAGE_OWNER:-openwisp}}/openwisp-dashboard:${OPENWISP_VERSION:-edge}
     restart: always
     environment:
       - MODULE_NAME=celerybeat
     env_file:
       - .env
     volumes:
-      - ./customization/configuration/django/:/opt/openwisp/openwisp/configuration:ro
+      - ./customization/configuration/django/:/opt/openwisp/openwisp/configuration:ro,z
     depends_on:
       - postgres
       - redis
       - dashboard
 
   nginx:
-    image: openwisp/openwisp-nginx:${OPENWISP_VERSION:-edge}
+    image: ${IMAGE_REGISTRY:-docker.io}/${IMAGE_NAMESPACE:-${IMAGE_OWNER:-openwisp}}/openwisp-nginx:${OPENWISP_VERSION:-edge}
     restart: always
     build:
       context: images
       dockerfile: openwisp_nginx/Dockerfile
     env_file:
       - .env
+    environment:
+      INGRESS_IPV6_ENABLED: ${INGRESS_IPV6_ENABLED:-false}
     volumes:
       - openwisp_static:/opt/openwisp/public/static:ro
       - openwisp_media:/opt/openwisp/public/media:ro
       - openwisp_private_storage:/opt/openwisp/public/private:ro
       - openwisp_certs:/etc/letsencrypt
-      - ./customization/nginx:/opt/openwisp/public/custom:ro
+      - ./customization/nginx:/opt/openwisp/public/custom:ro,z
     networks:
       default:
         aliases:
           - dashboard.internal
           - api.internal
+      ingress:
+        gw_priority: 1
     ports:
       - "${NGINX_PORT:-80}:80"
       - "${NGINX_SSL_PORT:-443}:443"
@@ -144,13 +158,19 @@ services:
       - websocket
 
   freeradius:
-    image: openwisp/openwisp-freeradius:${OPENWISP_VERSION:-edge}
+    image: ${IMAGE_REGISTRY:-docker.io}/${IMAGE_NAMESPACE:-${IMAGE_OWNER:-openwisp}}/openwisp-freeradius:${OPENWISP_VERSION:-edge}
     restart: always
     build:
       context: images
       dockerfile: openwisp_freeradius/Dockerfile
     env_file:
       - .env
+    environment:
+      INGRESS_IPV6_ENABLED: ${INGRESS_IPV6_ENABLED:-false}
+    networks:
+      default: {}
+      ingress:
+        gw_priority: 1
     ports:
       - "1812:1812/udp"
       - "1813:1813/udp"
@@ -160,7 +180,7 @@ services:
       - dashboard
 
   postfix:
-    image: openwisp/openwisp-postfix:${OPENWISP_VERSION:-edge}
+    image: ${IMAGE_REGISTRY:-docker.io}/${IMAGE_NAMESPACE:-${IMAGE_OWNER:-openwisp}}/openwisp-postfix:${OPENWISP_VERSION:-edge}
     restart: always
     build:
       context: images
@@ -171,7 +191,7 @@ services:
       - openwisp_certs:/etc/ssl/mail
 
   openvpn:
-    image: openwisp/openwisp-openvpn:${OPENWISP_VERSION:-edge}
+    image: ${IMAGE_REGISTRY:-docker.io}/${IMAGE_NAMESPACE:-${IMAGE_OWNER:-openwisp}}/openwisp-openvpn:${OPENWISP_VERSION:-edge}
     restart: on-failure
     build:
       context: images
@@ -180,6 +200,10 @@ services:
       - "1194:1194/udp"
     env_file:
       - .env
+    networks:
+      default: {}
+      ingress:
+        gw_priority: 1
     depends_on:
       - postgres
     cap_add:
@@ -231,7 +255,13 @@ volumes:
   openwisp_private_storage: {}
 
 networks:
+  ingress:
+    enable_ipv6: ${INGRESS_IPV6_ENABLED:-false}
+    # Reserve a separate IPv4 range so automatic allocation cannot claim default's subnet.
+    ipam:
+      config:
+        - subnet: ${INGRESS_NETWORK_SUBNET:-172.19.0.0/16}
   default:
     ipam:
       config:
-        - subnet: 172.18.0.0/16
+        - subnet: ${DEFAULT_NETWORK_SUBNET:-172.18.0.0/16}

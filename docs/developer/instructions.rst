@@ -3,6 +3,23 @@ Developer Docs
 
 .. include:: ../partials/developer-docs.rst
 
+The following diagram illustrates the role of Docker OpenWISP within the
+OpenWISP architecture.
+
+.. figure:: ../images/architecture-v2-docker-openwisp.png
+    :target: ../../_images/architecture-v2-docker-openwisp.png
+    :align: center
+    :alt: OpenWISP Architecture: Docker OpenWISP
+
+    **OpenWISP Architecture: highlighted Docker OpenWISP**
+
+.. important::
+
+    For an enhanced viewing experience, open the image above in a new
+    browser tab.
+
+    Refer to :doc:`/general/architecture` for more information.
+
 .. contents:: **Table of Contents**:
     :depth: 2
     :local:
@@ -85,14 +102,17 @@ Finish Setup and Run Tests
 
    .. code-block:: bash
 
-       python3 tests/runtests.py <TestSuite>.<TestCase>
+       ./runtests <TestSuite>.<TestCase>
+
+The entry point requires a running Compose stack.
 
 Run Quality Assurance Checks
 ----------------------------
 
 We use `shfmt <https://github.com/mvdan/sh#shfmt>`__ to format shell
-scripts and `hadolint <https://github.com/hadolint/hadolint#install>`__ to
-lint Dockerfiles.
+scripts, `hadolint <https://github.com/hadolint/hadolint#install>`__ to
+lint Dockerfiles, and `prettier <https://prettier.io>`__ to check
+formatting of YAML, JSON, CSS, JavaScript, and Markdown files.
 
 To format all files, run:
 
@@ -114,10 +134,10 @@ Makefile Options
 
 Most commonly used:
 
-- ``make start [IMAGE_OWNER=docker-username] [OPENWISP_VERSION=version]``:
-  Start OpenWISP containers on your server.
-- ``make pull [IMAGE_OWNER=docker-username] [OPENWISP_VERSION=version]``:
-  Pull images from the registry.
+- ``make start [IMAGE_REGISTRY=registry] [IMAGE_NAMESPACE=namespace]
+  [OPENWISP_VERSION=version]``: Start OpenWISP containers on your server.
+- ``make pull [IMAGE_REGISTRY=registry] [IMAGE_NAMESPACE=namespace]
+  [OPENWISP_VERSION=version]``: Pull images from the registry.
 - ``make stop``: Stop OpenWISP containers on your server.
 - ``make develop``: Bundle all the commands required to build the images
   and run containers.
@@ -128,7 +148,7 @@ Most commonly used:
 
 Other options:
 
-- ``make publish [IMAGE_OWNER=docker-username]
+- ``make publish [IMAGE_REGISTRY=registry] [IMAGE_NAMESPACE=namespace]
   [OPENWISP_VERSION=version]``: Build, test, and publish images.
 - ``make python-build``: Generate a random Django secret and set it in the
   ``.env`` file.
@@ -141,3 +161,6 @@ Other options:
   debugging and analyzing failing container logs.
 - ``make develop-pythontests``: Similar to ``develop-runtests``, but it
   requires containers to be already running.
+- ``make bump VERSION=x.y.z``: Bump the release version in
+  ``images/common/openwisp/VERSION``. The ``Makefile`` reads
+  ``RELEASE_VERSION`` from this file.

@@ -1,10 +1,59 @@
 #!/bin/sh
 
-function init_conf {
+init_conf() {
+	configure_dev_mode
 	default_psql_vars
 }
 
-function default_psql_vars {
+configure_nginx_ipv6() {
+	if [ "${INGRESS_IPV6_ENABLED:-false}" = true ]; then
+		NGINX_IP6_80_STRING=${NGINX_IP6_80_STRING-'listen [::]:80;'}
+		NGINX_IP6_STRING=${NGINX_IP6_STRING-"listen [::]:443 ssl ${NGINX_HTTP2-http2};"}
+	else
+		NGINX_IP6_80_STRING=${NGINX_IP6_80_STRING-}
+		NGINX_IP6_STRING=${NGINX_IP6_STRING-}
+	fi
+	export NGINX_IP6_80_STRING NGINX_IP6_STRING
+}
+
+configure_freeradius_ipv6() {
+	if [ "${INGRESS_IPV6_ENABLED:-false}" = true ]; then
+		cp /etc/raddb/ipv6-listeners.template /etc/raddb/ipv6-listeners.conf
+	else
+		# Keep the included file present but remove any IPv6 listeners.
+		: >/etc/raddb/ipv6-listeners.conf
+	fi
+}
+
+is_dev_mode() {
+	# DEV_MODE treats case-insensitive "true" and "yes" values as enabled.
+	case "${DEV_MODE:-False}" in
+	[Tt][Rr][Uu][Ee] | [Yy][Ee][Ss]) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+curl_download() {
+	if is_dev_mode; then
+		curl --insecure "$@"
+	else
+		curl "$@"
+	fi
+}
+
+configure_dev_mode() {
+	if is_dev_mode; then
+		NGINX_HTTP_ALLOW=${NGINX_HTTP_ALLOW:-True}
+		OPENWISP_GEOCODING_CHECK=${OPENWISP_GEOCODING_CHECK:-False}
+	else
+		NGINX_HTTP_ALLOW=${NGINX_HTTP_ALLOW:-False}
+		OPENWISP_GEOCODING_CHECK=${OPENWISP_GEOCODING_CHECK:-True}
+	fi
+	FREERADIUS_DEBUG_MODE=${FREERADIUS_DEBUG_MODE:-False}
+	export NGINX_HTTP_ALLOW OPENWISP_GEOCODING_CHECK FREERADIUS_DEBUG_MODE
+}
+
+default_psql_vars() {
 	# Set database variable values in default PG
 	# vars to use psql command without passing additional
 	# arguments.
@@ -19,7 +68,7 @@ function default_psql_vars {
 	export PGSSLROOTCERT=$DB_SSLROOTCERT
 }
 
-function start_uwsgi {
+start_uwsgi() {
 	# If a user supplies custom uWSGI configuration, then
 	# due to lack of write permissions this command will fail.
 	# Hence, OR (||) operator is used here to continue execution
@@ -28,7 +77,7 @@ function start_uwsgi {
 	uwsgi --ini uwsgi.ini
 }
 
-function create_prod_certs {
+create_prod_certs() {
 	if [ ! -f /etc/letsencrypt/live/${DASHBOARD_DOMAIN}/privkey.pem ]; then
 		certbot certonly --standalone --noninteractive --agree-tos \
 			--rsa-key-size 4096 \
@@ -41,7 +90,7 @@ function create_prod_certs {
 	fi
 }
 
-function create_dev_certs {
+create_dev_certs() {
 	# Ensure required directories exist
 	mkdir -p /etc/letsencrypt/live/${DASHBOARD_DOMAIN}/
 	mkdir -p /etc/letsencrypt/live/${API_DOMAIN}/
@@ -60,7 +109,7 @@ function create_dev_certs {
 	fi
 }
 
-function nginx_dev {
+nginx_dev() {
 	envsubst_create_config /etc/nginx/openwisp.ssl.template.conf https DOMAIN
 	ssl_http_behaviour
 	create_dev_certs
@@ -69,7 +118,7 @@ function nginx_dev {
 	nginx -g 'daemon off;'
 }
 
-function nginx_prod {
+nginx_prod() {
 	create_prod_certs
 	ssl_http_behaviour
 	envsubst_create_config /etc/nginx/openwisp.ssl.template.conf https DOMAIN
@@ -77,7 +126,7 @@ function nginx_prod {
 	echo "0 3 * * 7 ${CMD} &>> /etc/nginx/log/crontab.log" | crontab -
 }
 
-function wait_nginx_services {
+wait_nginx_services() {
 	# Wait for nginx to start up and then check
 	# if the openwisp-dashboard is reachable.
 	echo "Waiting for dashboard to become available..."
@@ -86,7 +135,7 @@ function wait_nginx_services {
 	set +e
 	while :; do
 		wget -qS ${DASHBOARD_INTERNAL}/admin/login/ 2>&1 | grep -q "200 OK"
-		if [[ $? = "0" ]]; then
+		if [ $? = 0 ]; then
 			FAILURE=0
 			echo "Connection with dashboard established."
 			break
@@ -96,15 +145,31 @@ function wait_nginx_services {
 	set -e # Restore previous error setting.
 }
 
-function ssl_http_behaviour {
-	if [ "$NGINX_HTTP_ALLOW" == "True" ]; then
+ssl_http_behaviour() {
+	if [ "$NGINX_HTTP_ALLOW" = "True" ]; then
 		envsubst_create_config /etc/nginx/openwisp.template.conf http DOMAIN
 	else
 		envsubst </etc/nginx/openwisp.ssl.80.template.conf >/etc/nginx/conf.d/openwisp.http.conf
 	fi
 }
 
-function envsubst_create_config {
+configure_security_headers() {
+	if [ "$2" = 'internal' ]; then return; fi
+	if is_dev_mode; then
+		header_file=/etc/nginx/openwisp.security.dev.conf
+	elif [ "$2" = 'https' ]; then
+		header_file=/etc/nginx/openwisp.security.ssl.conf
+	else
+		header_file=/etc/nginx/openwisp.security.http.conf
+	fi
+	export NGINX_SECURITY_HEADERS_FILE="/etc/nginx/security-headers-$1.$2.conf"
+	# Substitute the application's domain in the selected header template and write
+	# it to an application and scheme-specific file. This prevents API headers from
+	# overwriting the dashboard headers when both Nginx configurations are rendered.
+	envsubst <"$header_file" >"$NGINX_SECURITY_HEADERS_FILE"
+}
+
+envsubst_create_config() {
 	# Creates nginx configurations files for dashboard
 	# and api instances.
 	for application in DASHBOARD API; do
@@ -113,11 +178,12 @@ function envsubst_create_config {
 		eval export DOMAIN=\$${application}_${3}
 		eval export ROOT_DOMAIN=$(python3 get_domain.py)
 		application=$(echo "$application" | tr "[:upper:]" "[:lower:]")
+		configure_security_headers "$application" "$2"
 		envsubst <${1} >/etc/nginx/conf.d/${application}.${2}.conf
 	done
 }
 
-function postfix_config {
+postfix_config() {
 	# This function is used to configure the
 	# postfix instance.
 
@@ -196,67 +262,4 @@ function postfix_config {
 	postmap /etc/postfix/generic
 	postmap /etc/aliases
 	newaliases
-}
-
-get_redis_value() {
-	local key="$1"
-	echo -en "GET $key\r\n" | nc redis 6379 | awk 'NR==2 {gsub(/\r/, ""); print}'
-}
-
-function openvpn_preconfig {
-	mkdir -p /dev/net
-	if [ ! -c /dev/net/tun ]; then
-		mknod /dev/net/tun c 10 200
-	fi
-	ip -6 route show default 2>/dev/null
-	if [ $? = 0 ]; then
-		echo "Enabling IPv6 Forwarding"
-		sysctl -w net.ipv6.conf.all.disable_ipv6=0 || echo "Failed to enable IPv6 support"
-		sysctl -w net.ipv6.conf.default.forwarding=1 || echo "Failed to enable IPv6 Forwarding default"
-		sysctl -w net.ipv6.conf.all.forwarding=1 || echo "Failed to enable IPv6 Forwarding"
-	fi
-}
-
-function openvpn_config {
-	# Fectch UUID and Key of the default VPN only if they
-	# are not already set. The user may override the UUID and Key
-	# by setting them in the environment variables to use deploy
-	# a different VPN server.
-	if [ -z "$UUID" ]; then
-		export UUID=$(get_redis_value "openwisp_default_vpn_uuid")
-		export KEY=$(get_redis_value "openwisp_default_vpn_key")
-		export CA_UUID=$(get_redis_value "openwisp_default_vpn_ca_uuid")
-	fi
-}
-
-function openvpn_config_checksum {
-	export OFILE=$(curl --silent --insecure \
-		${API_INTERNAL}/controller/vpn/checksum/$UUID/?key=$KEY)
-	export NFILE=$(cat checksum)
-}
-
-function openvpn_config_download {
-	curl --silent --retry 10 --retry-delay 5 --retry-max-time 300\
-		--insecure --output vpn.tar.gz \
-		${API_INTERNAL}/controller/vpn/download-config/$UUID/?key=$KEY
-	curl --silent --insecure --output checksum \
-		${API_INTERNAL}/controller/vpn/checksum/$UUID/?key=$KEY
-	tar xzf vpn.tar.gz
-	chmod 600 *.pem
-}
-
-function crl_download {
-	curl --silent --insecure --output revoked.crl \
-	${DASHBOARD_INTERNAL}/admin/pki/ca/x509/ca/${CA_UUID}.crl
-}
-
-function init_send_network_topology {
-	if [ -z "$TOPOLOGY_UUID" ]; then
-		export TOPOLOGY_UUID=$(get_redis_value "default_openvpn_topology_uuid")
-		export TOPOLOGY_KEY=$(get_redis_value "default_openvpn_topology_key")
-	fi
-	(
-		crontab -l
-		echo "*/$TOPOLOGY_UPDATE_INTERVAL * * * * TOPOLOGY_UUID=$TOPOLOGY_UUID TOPOLOGY_KEY=$TOPOLOGY_KEY sh /send-topology.sh"
-	) | crontab -
 }

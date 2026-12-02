@@ -14,6 +14,7 @@ Available Images
 The images are hosted on `Docker Hub
 <https://hub.docker.com/u/openwisp>`__ and `GitLab Container Registry
 <https://gitlab.com/openwisp/docker-openwisp/container_registry>`__.
+Docker Hub is the default image source used by the deployment.
 
 Image Tags
 ~~~~~~~~~~
@@ -42,6 +43,18 @@ The `auto-install
 <https://github.com/openwisp/docker-openwisp/blob/master/deploy/auto-install.sh>`_
 script can be used to quickly install an OpenWISP instance on your server.
 
+.. note::
+
+    The auto-install script supports Debian 11, 12 and 13, and Ubuntu
+    22.04, 24.04 and 26.04.
+
+    On other distributions, install the required dependencies for your
+    system and deploy using `Docker Compose <using docker compose_>`_ or
+    another container deployment method. Use the `auto-install script's
+    source
+    <https://github.com/openwisp/docker-openwisp/blob/master/deploy/auto-install.sh>`_
+    as a reference for the required setup.
+
 It will install the required system dependencies and start the docker
 containers.
 
@@ -49,7 +62,9 @@ This script prompts the user for basic configuration parameters required
 to set up OpenWISP. Below are the prompts and their descriptions:
 
 - **OpenWISP Version:** Version of OpenWISP you want to install. If you
-  leave this blank, the latest released version will be installed.
+  leave this blank, the latest released version will be installed. The
+  selected version takes precedence over ``OPENWISP_VERSION`` in a
+  supplied ``.env`` file or the existing configuration during an upgrade.
 - **.env File Path:** Path to an existing :doc:`".env" file <settings>`
   file if you have one. If you leave this blank, the script will continue
   prompting for additional configuration.
@@ -74,6 +89,13 @@ script and execute it:
     curl https://raw.githubusercontent.com/openwisp/docker-openwisp/master/deploy/auto-install.sh -o auto-install.sh
     sudo bash auto-install.sh
 
+The default installation path is ``/opt/openwisp``. To install to a
+different directory, pass it to the ``--install`` option:
+
+.. code-block:: bash
+
+    sudo bash auto-install.sh --install /srv/openwisp
+
 The auto-install script maintains a log, which is useful for debugging or
 checking the real-time output of the script. You can view the log by
 running the following command:
@@ -90,6 +112,25 @@ by using the following command
 
     sudo bash auto-install.sh --upgrade
 
+To upgrade an installation in a custom directory, pass its path to the
+``--upgrade`` option:
+
+.. code-block:: bash
+
+    sudo bash auto-install.sh --upgrade /srv/openwisp
+
+The upgrade requires Docker Compose 2.33.1 or later. If Compose is missing
+or older, the script stops before replacing the existing installation.
+Upgrade the Docker Compose plugin, then run the upgrade command again.
+
+.. warning::
+
+    Upgrades briefly interrupt all services while the auto-install script
+    recreates containers and networks to apply configuration changes.
+    OpenWISP images and any missing dependency images are downloaded
+    before services stop to minimize downtime. If a download fails,
+    services are left running. Persistent data volumes are preserved.
+
 .. note::
 
     - If you're having any installation issues with the ``latest``
@@ -103,6 +144,12 @@ Using Docker Compose
 
 This setup is suitable for single-server setup requirements. It is quicker
 and requires less prior knowledge about OpenWISP & networking.
+
+The Compose deployment requires Docker Engine 28 or later and Docker
+Compose 2.33.1 or later. To enable IPv6 on the ingress network, set
+``INGRESS_IPV6_ENABLED=true`` in ``.env`` before starting the deployment.
+Public IPv6 access also requires a host IPv6 address and firewall rules
+for the published ports. Hostname-based access requires DNS AAAA records.
 
 1. Install requirements:
 
@@ -122,14 +169,28 @@ and requires less prior knowledge about OpenWISP & networking.
        git clone https://github.com/openwisp/docker-openwisp.git
        cd docker-openwisp
 
+   To use a release other than ``edge``, set ``OPENWISP_VERSION`` in
+   ``.env`` to ``latest`` or a specific release version, for example:
+
+   .. code-block:: bash
+
+       OPENWISP_VERSION=25.10.4
+
+   This configuration is used for image pulling and by Docker Compose, and
+   it persists across subsequent ``make start`` commands.
+
 3. Configure:
 
    Please refer to the :doc:`settings` and :doc:`customization` pages to
    configure any aspect of your OpenWISP instance.
 
-   Make sure to change the values for :ref:`essential
-   <docker_essential_env>` and :ref:`security <docker_security_env>`
-   variables.
+   This repository defaults to development mode. Before production
+   deployment, set ``DEV_MODE=False`` in ``.env``. The ``make start``
+   command refuses to run while development mode is enabled.
+
+   For production deployments, make sure to change the values for
+   :ref:`essential <docker_essential_env>` and :ref:`security
+   <docker_security_env>` variables.
 
 4. Deploy:
 

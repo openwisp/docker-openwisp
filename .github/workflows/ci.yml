@@ -1,35 +1,70 @@
 ---
-name: Merge Tests
+name: CI Build (Docker-OpenWISP)
 
 on:
   push:
     branches:
       - master
+      - "[0-9]+.[0-9]+"
   pull_request:
     branches:
       - master
+      - "[0-9]+.[0-9]+"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
+  test:
     name: CI Build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    env:
+      AI_REVIEW_BROWSERS: chrome
+      AI_REVIEW_SYSTEM_DEPS: "true"
     steps:
       - name: Git Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
 
-      - name: Setup testing environment
+      - name: Set up Python
+        id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Identify runner image
+        id: platform
+        run: echo "image_os=$ImageOS" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pip downloads
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pip
+          key: >-
+            ${{ format('{0}-{1}-{2}-pip-{3}-{4}', runner.os, runner.arch,
+                steps.platform.outputs.image_os, steps.python.outputs.python-version,
+                hashFiles('requirements-test.txt', 'requirements.txt', 'requirements-qa.txt', 'setup.py',
+                'install-ci-deps.sh', 'install-dev.sh')) }}
+
+      - name: Install CI dependencies
         id: deps
+        run: ./install-ci-deps.sh
+
+      - name: Prepare integration environment
         run: |
-          sudo curl -sL -o /bin/hadolint "https://github.com/hadolint/hadolint/releases/download/v2.12.0/hadolint-Linux-x86_64"
-          sudo chmod +x /bin/hadolint
           echo "127.0.0.1 dashboard.openwisp.org api.openwisp.org" | sudo tee -a /etc/hosts
-          # disable metric collection during builds
-          sed -i 's/METRIC_COLLECTION=True/METRIC_COLLECTION=False/' .env
-          # ERROR: Cannot uninstall urllib3 2.0.7, RECORD file not found. Hint: The package was installed by debian.
-          sudo apt remove python3-urllib3 python3-typing-extensions
-          sudo pip3 install -r requirements-test.txt
+          # The auto-install script uses production mode, so disable metrics explicitly.
+          printf '\nMETRIC_COLLECTION=False\n' >> .env
+
+      - name: CI entry point tests
+        run: python -m unittest discover -s tests -p 'test_ci_*.py'
 
       - name: QA checks
         run: ./run-qa-checks
@@ -38,8 +73,12 @@ jobs:
         id: auto_install_edge
         if: ${{ !cancelled() && steps.deps.conclusion == 'success' }}
         run: |
-          printf "edge\n./.env\n" | sudo -E ./deploy/auto-install.sh \
-              || (docker compose --file /opt/openwisp/docker-openwisp/docker-compose.yml logs && exit 1)
+          printf "edge\n./.env\n" | sudo ./deploy/auto-install.sh \
+              || {
+                sudo cat /opt/openwisp/autoinstall.log || true
+                docker compose --file /opt/openwisp/docker-openwisp/docker-compose.yml logs || true
+                exit 1
+              }
 
       - name: Build Images
         id: build_images
@@ -49,37 +88,57 @@ jobs:
       - name: Set GIT_BRANCH
         id: set_git_branch
         if: ${{ !cancelled() && steps.build_images.conclusion == 'success' }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if [ "${{ github.event_name }}" == "pull_request" ]; then
-            GIT_BRANCH="${{ github.head_ref }}"
-            GIT_PATH="https://github.com/${{ github.event.pull_request.head.repo.full_name }}.git"
+          if [ "$EVENT_NAME" == "pull_request" ]; then
+            GIT_BRANCH="$HEAD_REF"
+            GIT_PATH="https://github.com/$HEAD_REPO.git"
           else
-            GIT_BRANCH="${{ github.ref_name }}"
+            GIT_BRANCH="$REF_NAME"
+            GIT_PATH=""
           fi
-          echo "GIT_PATH=$GIT_PATH" >> $GITHUB_ENV
-          echo "GIT_BRANCH=$GIT_BRANCH" >> $GITHUB_ENV
+          echo "GIT_PATH=$GIT_PATH" >> "$GITHUB_ENV"
+          echo "GIT_BRANCH=$GIT_BRANCH" >> "$GITHUB_ENV"
 
       - name: Use auto-install script to upgrade containers to latest version
         id: auto_install_upgrade
         if: ${{ !cancelled() && steps.set_git_branch.conclusion == 'success' }}
         # Do not remove the blank lines from the input.
+        # sudo-rs ignores -E, so preserve the variables needed to test this branch.
         run: |
           printf "edge\n" | \
-            GIT_BRANCH="${GIT_BRANCH}" SKIP_PULL=true sudo -E ./deploy/auto-install.sh --upgrade \
-            || (cat /opt/openwisp/autoinstall.log && exit 1)
+            GIT_BRANCH="${GIT_BRANCH}" SKIP_PULL=true \
+            sudo --preserve-env=GIT_BRANCH,GIT_PATH,SKIP_PULL \
+              ./deploy/auto-install.sh --upgrade \
+            || {
+              sudo cat /opt/openwisp/autoinstall.log || true
+              docker compose --file /opt/openwisp/docker-openwisp/docker-compose.yml logs || true
+              exit 1
+            }
+
+      - name: Enable development profile for tests
+        id: enable_development_profile
+        if: ${{ !cancelled() && steps.auto_install_upgrade.conclusion == 'success' }}
+        run: |
+          sudo sed -i 's/DEV_MODE=False/DEV_MODE=True/' /opt/openwisp/docker-openwisp/.env
+          docker compose --file /opt/openwisp/docker-openwisp/docker-compose.yml up --detach --force-recreate
 
       # The test suite needs to create files during execution. Because the deploy
       # script runs with `sudo`, the installation directory ends up owned by root,
       # making it inaccessible to the unprivileged CI user. This step fixes the
       # ownership so the test suite can write the required files.
       - name: Fix permissions for CI user
-        if: ${{ !cancelled() && steps.auto_install_upgrade.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.enable_development_profile.conclusion == 'success' }}
         run: |
-          sudo chown -R $USER:$USER /opt/openwisp
+          sudo chown -R "$USER:$USER" /opt/openwisp
 
       - name: Test
-        if: ${{ !cancelled() && steps.auto_install_upgrade.conclusion == 'success' }}
-        uses: openwisp/openwisp-utils/.github/actions/retry-command@master
+        if: ${{ !cancelled() && steps.enable_development_profile.conclusion == 'success' }}
+        uses: openwisp/openwisp-actions/.github/actions/retry-command@d6cc603701fe96a84115b060d34e8844a969cc41 # 0.3.0
         with:
           delay_seconds: 30
           max_attempts: 5
@@ -87,13 +146,20 @@ jobs:
           # /opt/openwisp/docker-openwisp. To ensure the test runs correctly
           # and environment variables remain intact, it is essential to
           # execute the test from this directory.
-          command: cd /opt/openwisp/docker-openwisp && make develop-pythontests
+          # The containers are already running, so use the target that only
+          # executes Python tests without restarting or stopping the stack.
+          command: cd /opt/openwisp/docker-openwisp && ./runtests
         env:
           SELENIUM_HEADLESS: 1
 
-      - name: Print docker logs
-        if: ${{ failure() }}
-        run: docker compose logs
+      - name: Docker compose failure diagnostics
+        if: ${{ failure() && steps.auto_install_upgrade.conclusion == 'success' }}
+        run: |
+          bash .github/scripts/docker-compose-failure-diagnostics.sh
+          # Intentionally fail so CI highlights this step and directs maintainers
+          # and developers to the logs needed for debugging.
+          exit 1
+        working-directory: /opt/openwisp/docker-openwisp
 
       - name: Stop containers
         # Run teardown exactly once after the retry loop, regardless of the
@@ -107,7 +173,7 @@ jobs:
       # echo "$DOCKER_HUB_SECRET" | docker login --username "$DOCKER_HUB_USERNAME" --password-stdin
       - name: Login to Docker Hub
         if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKER_HUB_USERNAME }}
           password: ${{ secrets.DOCKER_HUB_SECRET }}
@@ -116,13 +182,13 @@ jobs:
       - name: Publish to Docker Hub
         if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
         run: |
-          make publish USER=docker.io/openwisp TAG=edge SKIP_BUILD=true SKIP_TESTS=true
+          make publish TAG=edge SKIP_BUILD=true SKIP_TESTS=true
         env:
           SELENIUM_HEADLESS: 1
 
       - name: Login to GitLab Container Registry
         if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: registry.gitlab.com
           username: ${{ secrets.GITLAB_DOCKER_REGISTRY_USER }}
@@ -132,4 +198,4 @@ jobs:
       - name: Publish to GitLab Container Registry
         if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
         run: |
-          make publish TAG=edge SKIP_BUILD=true SKIP_TESTS=true
+          make publish IMAGE_PREFIX=registry.gitlab.com/openwisp/docker-openwisp TAG=edge SKIP_BUILD=true SKIP_TESTS=true

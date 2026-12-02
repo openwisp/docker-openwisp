@@ -1,6 +1,8 @@
 # hadolint ignore=DL3007
+ARG IMAGE_REGISTRY=docker.io
+ARG IMAGE_NAMESPACE=openwisp
 ARG OPENWISP_VERSION=edge
-FROM openwisp/openwisp-base:${OPENWISP_VERSION}
+FROM ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/openwisp-base:${OPENWISP_VERSION}
 
 WORKDIR /opt/openwisp/
 

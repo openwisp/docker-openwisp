@@ -26,6 +26,7 @@ Additionally, you can search for the following prefixes:
 - ``API_``: Settings specific to the OpenWISP API.
 - ``X509_``: Configurations related to x509 CA and certificates.
 - ``VPN_``: Default VPN and VPN template configurations.
+- ``FREERADIUS_``: FreeRADIUS server settings.
 - ``CRON_``: Periodic task configurations.
 - ``EXPORT_``: NFS server configurations.
 
@@ -37,14 +38,53 @@ Essential
 You will need to adapt these values to get the docker images working
 properly on your system.
 
+``INGRESS_IPV6_ENABLED``
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+- **Explanation:** Enables IPv6 on the shared ingress network and the
+  default Nginx and FreeRADIUS IPv6 listeners.
+- **Valid Values:** ``true``, ``false``.
+- **Default:** ``false``.
+
+Docker allocates the IPv6 subnet automatically from its configured address
+pool, or from a generated Unique Local Address (ULA) pool. Clients connect
+to the host's public IPv6 address, not the container's ULA address. The
+host must have IPv6 connectivity and allow the relevant published ports.
+
+When ``NGINX_CUSTOM_FILE=True``, configure IPv6 listeners in your custom
+Nginx configuration instead. Explicit values for ``NGINX_IP6_STRING`` and
+``NGINX_IP6_80_STRING`` take precedence over the generated defaults,
+including empty values that disable the corresponding listeners.
+
+``DEFAULT_NETWORK_SUBNET``
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+- **Explanation:** IPv4 subnet for the default network used by application
+  services. It must not overlap with the ingress subnet or other networks.
+- **Valid Values:** An IPv4 network in CIDR notation.
+- **Default:** ``172.18.0.0/16``.
+
+``INGRESS_NETWORK_SUBNET``
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+- **Explanation:** IPv4 subnet for the ingress network. It must not
+  overlap with ``DEFAULT_NETWORK_SUBNET`` or other networks.
+- **Valid Values:** An IPv4 network in CIDR notation.
+- **Default:** ``172.19.0.0/16``.
+
+After changing either subnet in ``.env``, run ``docker compose down`` and
+then ``docker compose up -d`` from the installation directory to recreate
+the networks. This interrupts services but preserves named volumes.
+
 .. _openwisp_version:
 
 ``OPENWISP_VERSION``
 ~~~~~~~~~~~~~~~~~~~~
 
-- **Explanation:** The version of OpenWISP to use. It can be set to a
-  specific version (e.g. ``25.10.0``) or to ``edge`` to always use the
-  latest development version.
+- **Explanation:** The Docker image tag to pull and run. It can be set to
+  a specific version (e.g. ``25.10.0``) or to ``edge`` to always use the
+  latest development version. The software version inside an image is
+  determined when the image is built.
 - **Valid Values:** ``edge``, ``latest``, or a semantic version string
   (e.g., ``25.10.0``)
 - **Default:** ``edge``
@@ -83,6 +123,19 @@ properly on your system.
 - **Valid Values:** Find list of timezone database `here
   <https://en.wikipedia.org/wiki/List_of_tz_database_time_zones>`__.
 - **Default:** ``UTC``.
+
+``DEV_MODE``
+~~~~~~~~~~~~
+
+- **Explanation:** Enables the development profile, which makes local
+  development easier by enabling debugging and HTTP access, printing email
+  to the console, and disabling metrics collection, the geocoding startup
+  check, and Nginx security headers. Production deployments must set this
+  option to ``False``. Explicit feature settings override their
+  development-profile defaults.
+- **Valid Values:** ``True``, ``False``.
+- **Default:** ``True`` in the repository ``.env`` and ``False`` for
+  Docker images and auto-install deployments.
 
 ``SSL_CERT_MODE``
 ~~~~~~~~~~~~~~~~~
@@ -131,11 +184,13 @@ Tune these options to strengthen the security of your instance.
 ``OPENWISP_RADIUS_FREERADIUS_ALLOWED_HOSTS``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-- **Explanation:** Default IP address or subnet of your freeradius
-  instance.
+- **Explanation:** IP addresses or subnets allowed to access the
+  FreeRADIUS API. If unset, the application uses
+  ``DEFAULT_NETWORK_SUBNET`` when configured.
 - **Valid Values:** A comma separated string of valid IP address or IP
   Networks.
-- **Default:** ``172.18.0.0/16``.
+- **Default:** ``DEFAULT_NETWORK_SUBNET``, or ``172.18.0.0/16`` when the
+  subnet setting is not supplied.
 - **Example:** ``127.0.0.1,192.0.2.20,172.18.0.0/16``.
 
 OpenWISP
@@ -221,7 +276,9 @@ framework.
 - **Valid Values:** `Refer to the "Email backends" section on the Django
   documentation
   <https://docs.djangoproject.com/en/4.2/topics/email/#email-backends>`__.
-- **Default:** ``djcelery_email.backends.CeleryEmailBackend``.
+- **Default:** ``django.core.mail.backends.console.EmailBackend`` in
+  development mode and ``djcelery_email.backends.CeleryEmailBackend`` in
+  production.
 
 ``DJANGO_X509_DEFAULT_CERT_VALIDITY``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -306,7 +363,7 @@ framework.
 - **Explanation:** Used to check if geocoding is working as expected or
   not.
 - **Valid Values:** ``True``, ``False``.
-- **Default:** ``True``.
+- **Default:** ``False`` in development mode and ``True`` in production.
 
 ``USE_OPENWISP_CELERY_TASK_ROUTES_DEFAULTS``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -460,7 +517,7 @@ framework.
 - **Explanation:** Whether :doc:`/utils/user/metric-collection` is enabled
   or not.
 - **Valid Values:** ``True``, ``False``.
-- **Default:** ``True``.
+- **Default:** ``True`` in production and ``False`` in development mode.
 
 ``CRON_DELETE_OLD_RADACCT``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -489,8 +546,9 @@ framework.
 ``CRON_DELETE_OLD_RADIUSBATCH_USERS``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-- **Explanation:** (Value in days) Deactivates expired user accounts which
-  were created temporarily and have an expiration date set.
+- **Explanation:** (Value in days) Deletes users created by RADIUS batch
+  operations whose accounts have been expired for longer than the given
+  number of days.
 - **Valid Values:** INTEGER.
 - **Default:** ``365``.
 
@@ -502,16 +560,35 @@ framework.
   <https://docs.djangoproject.com/en/4.2/ref/settings/#debug>`__ for
   details.
 - **Valid Values:** ``True``, ``False``.
+- **Default:** ``True`` in development mode and ``False`` in production.
+
+``FREERADIUS_DEBUG_MODE``
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+- **Explanation:** Starts FreeRADIUS in verbose debugging mode. This is
+  independent from Django's ``DEBUG_MODE`` setting.
+- **Valid Values:** ``True``, ``False``.
 - **Default:** ``False``.
 
 ``REDIS_CACHE_URL``
 ~~~~~~~~~~~~~~~~~~~
 
+- All default Redis URLs use ``rediss://`` when ``REDIS_USE_TLS`` is
+  ``True`` and ``redis://`` otherwise.
 - **Explanation:** Allows freely redefining the Redis database URL for the
   Django cache.
 - **Valid Values:** STRING.
 - **Default:**
-  ``redis://<REDIS_USER>:<REDIS_PASS>@<REDIS_HOST>:<REDIS_PORT>/0``.
+  ``<REDIS_SCHEME>://<REDIS_USER>:<REDIS_PASS>@<REDIS_HOST>:<REDIS_PORT>/0``.
+
+``REDIS_SESSIONS_URL``
+~~~~~~~~~~~~~~~~~~~~~~
+
+- **Explanation:** Allows freely redefining the Redis database URL for
+  Django sessions.
+- **Valid Values:** STRING.
+- **Default:**
+  ``<REDIS_SCHEME>://<REDIS_USER>:<REDIS_PASS>@<REDIS_HOST>:<REDIS_PORT>/1``.
 
 ``CHANNEL_REDIS_URL``
 ~~~~~~~~~~~~~~~~~~~~~
@@ -520,7 +597,7 @@ framework.
   Django Channels' layer.
 - **Valid Values:** STRING.
 - **Default:**
-  ``redis://<REDIS_USER>:<REDIS_PASS>@<REDIS_HOST>:<REDIS_PORT>/1``.
+  ``<REDIS_SCHEME>://<REDIS_USER>:<REDIS_PASS>@<REDIS_HOST>:<REDIS_PORT>/3``.
 
 ``CELERY_BROKER_URL``
 ~~~~~~~~~~~~~~~~~~~~~
@@ -529,7 +606,7 @@ framework.
   Celery broker.
 - **Valid Values:** STRING.
 - **Default:**
-  ``redis://<REDIS_USER>:<REDIS_PASS>@<REDIS_HOST>:<REDIS_PORT>/2``.
+  ``<REDIS_SCHEME>://<REDIS_USER>:<REDIS_PASS>@<REDIS_HOST>:<REDIS_PORT>/2``.
 
 DJANGO_LOG_LEVEL
 ~~~~~~~~~~~~~~~~
@@ -865,7 +942,8 @@ Nginx
 - **Explanation:** Nginx listen on IPv6 for SSL connection. You can either
   enter a valid nginx statement or leave this value empty.
 - **Valid Values:** ``listen [::]:443 ssl http2;`` or empty string.
-- **Default:** ``""`` (empty string).
+- **Default:** ``listen [::]:443 ssl http2;`` when ingress IPv6 is
+  enabled, otherwise ``""``. The HTTP/2 option follows ``NGINX_HTTP2``.
 
 ``NGINX_IP6_80_STRING``
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -873,7 +951,12 @@ Nginx
 - **Explanation:** Nginx listen on IPv6 connection. You can either enter a
   valid nginx statement or leave this value empty.
 - **Valid Values:** ``listen [::]:80;`` or empty string.
-- **Default:** ``""`` (empty string).
+- **Default:** ``listen [::]:80;`` when ingress IPv6 is enabled, otherwise
+  ``""``.
+
+For both Nginx IPv6 listener settings, explicitly setting an empty value
+disables that listener even when ``INGRESS_IPV6_ENABLED=true``. Nonempty
+values are preserved regardless of ``INGRESS_IPV6_ENABLED``.
 
 ``NGINX_ADMIN_ALLOW_NETWORK``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -978,6 +1061,14 @@ Nginx
   application/x-font-ttf font/opentype``.
 - **Default:** ``\*``.
 
+``NGINX_BROTLI_SWITCH``
+~~~~~~~~~~~~~~~~~~~~~~~
+
+- **Explanation:** Enables or disables serving pre-compressed django
+  static files using ``Brotli`` algorithm.
+- **Valid Values:** ``on``, ``off``.
+- **Default:** ``on``.
+
 ``NGINX_HTTPS_ALLOWED_IPS``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -990,10 +1081,15 @@ Nginx
 ``NGINX_HTTP_ALLOW``
 ~~~~~~~~~~~~~~~~~~~~
 
-- **Explanation:** Allow http access with https access. Valid only when
-  ``SSL_CERT_MODE`` is set to ``Yes`` or ``SelfSigned``.
+- **Explanation:** Controls whether Nginx serves the applications directly
+  over unencrypted HTTP in addition to HTTPS. When set to ``False``, HTTP
+  requests are redirected to HTTPS. When set to ``True``, Nginx serves the
+  applications over HTTP, subject to ``NGINX_HTTPS_ALLOWED_IPS``. This
+  setting applies only when ``SSL_CERT_MODE`` is ``Yes`` or
+  ``SelfSigned``. When ``SSL_CERT_MODE`` is ``No`` or ``External``, Nginx
+  serves the HTTP configuration regardless of this setting's value.
 - **Valid Values:** ``True``, ``False``.
-- **Default:** ``True``.
+- **Default:** ``True`` in development mode and ``False`` in production.
 
 ``NGINX_CUSTOM_FILE``
 ~~~~~~~~~~~~~~~~~~~~~
@@ -1003,37 +1099,67 @@ Nginx
 - **Valid Values:** ``True``, ``False``.
 - **Default:** ``False``.
 
-``NINGX_REAL_REMOTE_ADDR``
-~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. warning::
 
-- **Explanation:** The nginx header to get the value of the real IP
-  address of Access points. Example if a reverse proxy is used in your
-  cluster (Example if you are using an Ingress), then the real IP of the
-  AP is most likely the ``$http_x_forwarded_for``. If
-  ``$http_x_forwarded_for`` returns a list, you can use ``$real_ip`` for
-  getting first element of the list.
-- **Valid Values:** ``$remote_addr``, ``$http_x_forwarded_for``,
-  ``$realip_remote_addr``, ``$real_ip``.
-- **Default:** ``$real_ip``.
+    When enabled, the generated nginx configuration settings do not apply:
+    ``SSL_CERT_MODE``, ``NGINX_HTTP2``, ``NGINX_CLIENT_BODY_SIZE``,
+    ``NGINX_IP6_STRING``, ``NGINX_IP6_80_STRING``,
+    ``NGINX_ADMIN_ALLOW_NETWORK``, ``NGINX_SERVER_NAME_HASH_BUCKET``,
+    ``NGINX_SSL_CONFIG``, ``NGINX_80_CONFIG``, ``NGINX_GZIP_SWITCH``,
+    ``NGINX_GZIP_LEVEL``, ``NGINX_GZIP_PROXIED``,
+    ``NGINX_GZIP_MIN_LENGTH``, ``NGINX_GZIP_TYPES``,
+    ``NGINX_BROTLI_SWITCH``, ``NGINX_HTTPS_ALLOWED_IPS``,
+    ``NGINX_HTTP_ALLOW``, and ``NGINX_TRUSTED_PROXIES``. Configure these
+    settings in the mounted nginx configuration instead. ``NGINX_PORT``
+    and ``NGINX_SSL_PORT`` continue to control the published Docker ports.
+
+``NGINX_TRUSTED_PROXIES``
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+- **Explanation:** IP addresses or subnets of the reverse proxies placed
+  in front of nginx (e.g. a load balancer or an ingress). The client IP
+  address is read from the ``X-Forwarded-For`` header only when the
+  request comes from one of these addresses. The client IP address is also
+  used by the ``allow`` rules of ``NGINX_ADMIN_ALLOW_NETWORK`` and
+  ``NGINX_HTTPS_ALLOWED_IPS``.
+- **Valid Values:** A comma separated string of valid IP addresses or IP
+  networks.
+- **Default:** ``''`` (empty, ``X-Forwarded-For`` is ignored).
+- **Example:** ``192.0.2.10``.
+
+.. note::
+
+    List only the addresses of your reverse proxies. Any host in these
+    networks, including the Docker network of the containers, can set its
+    own IP address through the ``X-Forwarded-For`` header.
+
+.. warning::
+
+    This setting does not apply when ``NGINX_CUSTOM_FILE`` is ``True``, in
+    that case, you have to configure trusted proxies in the mounted nginx
+    configuration instead.
 
 OpenVPN
 -------
 
+.. warning::
+
+    ``VPN_NAME`` and ``VPN_CLIENT_NAME`` are deprecated. New installations
+    without these variables create a VPN named ``default`` and a VPN
+    client template named ``default-management-vpn``.
+
 ``VPN_NAME``
 ~~~~~~~~~~~~
 
-- **Explanation:** Name of the VPN Server that will be visible on the
-  OpenWISP dashboard.
-- **Valid Values:** STRING.
-- **Default:** ``default``.
+- **Compatibility:** When set during initial setup, this variable names
+  the created VPN. It is ignored when an existing VPN is selected.
 
 ``VPN_CLIENT_NAME``
 ~~~~~~~~~~~~~~~~~~~
 
-- **Explanation:** Name of the VPN client template that will be visible on
-  the OpenWISP dashboard.
-- **Valid Values:** STRING.
-- **Default:** ``default-management-vpn``.
+- **Compatibility:** When set during initial setup, this variable names
+  the created template. Existing templates are identified by a persisted
+  UUID, so changing this variable later has no effect.
 
 Topology
 --------
@@ -1121,13 +1247,34 @@ X509 Certificates
 Misc Services
 -------------
 
+``IMAGE_REGISTRY``
+~~~~~~~~~~~~~~~~~~
+
+- **Explanation:** Docker registry host for OpenWISP images. Change this
+  together with ``IMAGE_NAMESPACE`` when using a custom registry.
+- **Valid Values:** A valid Docker registry host.
+- **Default:** ``docker.io``.
+
+``IMAGE_NAMESPACE``
+~~~~~~~~~~~~~~~~~~~
+
+- **Explanation:** Docker repository namespace for OpenWISP images. Change
+  this if you're using a custom registry.
+- **Valid Values:** A valid Docker repository namespace or path.
+- **Default:** ``openwisp``.
+
 ``IMAGE_OWNER``
 ~~~~~~~~~~~~~~~
 
-- **Explanation:** Docker registry namespace for OpenWISP images. Change
-  this only if you are using custom-built images or a private registry.
-- **Valid Values:** A valid Docker registry namespace.
-- **Default:** ``openwisp``
+.. warning::
+
+    ``IMAGE_OWNER`` is deprecated and will be removed in the next major
+    release. Use ``IMAGE_NAMESPACE`` instead. Make commands emit a
+    deprecation warning when ``IMAGE_OWNER`` is set.
+
+- **Explanation:** Legacy Docker repository namespace. It is used only
+  when ``IMAGE_NAMESPACE`` is unset during the deprecation period.
+- **Valid Values:** A valid Docker repository namespace or path.
 
 ``REDIS_HOST``
 ~~~~~~~~~~~~~~
