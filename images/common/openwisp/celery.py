@@ -49,13 +49,13 @@ if env_bool(os.environ.get("USE_OPENWISP_FIRMWARE")) and env_bool(
         "queue": "firmware_upgrader"
     }
     check_pending_minutes = int(
-        os.environ.get("OPENWISP_FIRMWARE_CHECK_PENDING_PERIOD_MINUTES", "10")
+        os.environ.get("OPENWISP_FIRMWARE_UPGRADER_CHECK_PENDING_FREQUENCY", "10")
     )
-    reminder_scan_days = int(
-        os.environ.get("OPENWISP_FIRMWARE_REMINDER_SCAN_PERIOD_DAYS", "7")
+    reminder_scan_minutes = int(
+        os.environ.get("OPENWISP_FIRMWARE_UPGRADER_REMINDER_FREQUENCY", "10080")
     )
-    execute_scheduled_seconds = int(
-        os.environ.get("OPENWISP_FIRMWARE_EXECUTE_SCHEDULED_PERIOD_SECONDS", "60")
+    execute_scheduled_minutes = int(
+        os.environ.get("OPENWISP_FIRMWARE_UPGRADER_SCHEDULED_UPGRADE_FREQUENCY", "1")
     )
     firmware_schedule = {
         "check_pending_upgrades": {
@@ -64,11 +64,11 @@ if env_bool(os.environ.get("USE_OPENWISP_FIRMWARE")) and env_bool(
         },
         "send_pending_upgrade_reminders": {
             "task": "openwisp_firmware_upgrader.tasks.send_pending_upgrade_reminders",
-            "schedule": timedelta(days=reminder_scan_days),
+            "schedule": timedelta(minutes=reminder_scan_minutes),
         },
         "execute_scheduled_upgrades": {
             "task": "openwisp_firmware_upgrader.tasks.execute_scheduled_upgrades",
-            "schedule": timedelta(seconds=execute_scheduled_seconds),
+            "schedule": timedelta(minutes=execute_scheduled_minutes),
         },
     }
 
