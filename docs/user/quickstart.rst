@@ -113,7 +113,13 @@ installation. Missing values or unreadable files cause an error before
 system setup begins. Unsupported operating systems are rejected without
 asking for confirmation. Git terminal credential prompts are disabled in
 this mode. Without ``--non-interactive``, omitted options are prompted for
-as usual; piped answers remain supported.
+as usual; piped answers remain supported. Prompted version and
+configuration path answers have surrounding spaces/tabs and trailing CRLF
+whitespace removed; command-line values are taken literally. The supplied
+configuration must not be the installer log (including a link to it).
+
+Installation and upgrade both check the requested branch or tag before
+replacing an existing checkout.
 
 The auto-install script maintains a log, which is useful for debugging or
 checking the real-time output of the script. You can view the log by
@@ -150,10 +156,13 @@ the existing installation's configuration. The selected Git branch or
 release tag is checked before replacing the checkout. If this check fails,
 the checkout and its configuration backup are left unchanged.
 
-A later clone failure can still occur after the old checkout is removed.
-The error then identifies the saved ``backup.env``. Fix the download issue
-and retry the upgrade with the same installation directory; the saved
-settings are restored. Keep ``backup.env`` until the upgrade succeeds.
+The download completes in a temporary directory before the existing
+checkout or ``backup.env`` is replaced. If cloning or checkout fails, the
+existing files are kept unchanged. Fix the download issue and retry with
+the same installation directory. After a successful download, the existing
+configuration is saved to ``backup.env`` and restored during the upgrade.
+Keep that backup until the upgrade succeeds. A non-empty destination
+without ``.env`` is not removed automatically; inspect it before retrying.
 
 The upgrade requires Docker Compose 2.33.1 or later. If Compose is missing
 or older, the script stops before replacing the existing installation.

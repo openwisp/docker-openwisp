@@ -110,7 +110,8 @@ setup_docker() {
 
 download_docker_openwisp() {
 	local openwisp_version="$1"
-	local backup_created=false
+	local remote_refs ref download_dir
+	local ref_exists=false
 	start_step "Downloading docker-openwisp..."
 	if [ -z "$GIT_BRANCH" ]; then
 		if [[ "$openwisp_version" == "edge" ]]; then
@@ -120,22 +121,48 @@ download_docker_openwisp() {
 		fi
 	fi
 
-	# Check the exact ref before replacing an existing checkout or its backup.
 	if ! git check-ref-format "refs/heads/$GIT_BRANCH" &>>"$LOG_FILE" ||
-		! git ls-remote --exit-code -- "$GIT_PATH" "refs/heads/$GIT_BRANCH" "refs/tags/$GIT_BRANCH" &>>"$LOG_FILE"; then
+		! remote_refs=$(git ls-remote --exit-code -- "$GIT_PATH" "refs/heads/$GIT_BRANCH" "refs/tags/$GIT_BRANCH" 2>>"$LOG_FILE"); then
 		error_msg "Cannot find or access version/branch '$GIT_BRANCH'."
 	fi
-	if [[ -f "$INSTALL_PATH/.env" ]]; then
-		mv "$INSTALL_PATH/.env" "$ENV_BACKUP" &>>"$LOG_FILE" || error_msg "Saving the existing configuration failed."
-		backup_created=true
-		rm -rf "$INSTALL_PATH" &>>"$LOG_FILE"
-	fi
-	if ! git clone --depth 1 --branch "$GIT_BRANCH" -- "$GIT_PATH" "$INSTALL_PATH" &>>"$LOG_FILE"; then
-		if [[ "$backup_created" == true ]]; then
-			error_msg "docker-openwisp download failed. Previous settings were saved to $ENV_BACKUP. Retry with the same installation directory after fixing the download."
+	printf '%s\n' "$remote_refs" >>"$LOG_FILE"
+	# ls-remote patterns also match suffixes, so check the returned full ref names.
+	while read -r _ ref; do
+		if [[ "$ref" == "refs/heads/$GIT_BRANCH" || "$ref" == "refs/tags/$GIT_BRANCH" ]]; then
+			ref_exists=true
+			break
 		fi
-		error_msg "docker-openwisp download failed. Check $INSTALL_PATH before retrying."
+	done <<<"$remote_refs"
+	[[ "$ref_exists" == true ]] || error_msg "Cannot find or access version/branch '$GIT_BRANCH'."
+
+	# A failed checkout may leave a default .env. Keep it away from live settings
+	# so a retry cannot mistake it for the configuration that needs backing up.
+	download_dir=$(mktemp -d "${INSTALL_PATH}.download.XXXXXX") || error_msg "Creating the download directory failed."
+	if ! git clone --depth 1 --branch "$GIT_BRANCH" -- "$GIT_PATH" "$download_dir/checkout" &>>"$LOG_FILE"; then
+		rm -rf -- "$download_dir"
+		error_msg "docker-openwisp download failed. The existing checkout and backup were not replaced. Fix the download and retry."
 	fi
+	if [[ -f "$INSTALL_PATH/.env" ]]; then
+		if ! mv -T -- "$INSTALL_PATH/.env" "$ENV_BACKUP" &>>"$LOG_FILE"; then
+			rm -rf -- "$download_dir"
+			error_msg "Saving the existing configuration failed."
+		fi
+		if ! rm -rf -- "$INSTALL_PATH" &>>"$LOG_FILE"; then
+			rm -rf -- "$download_dir"
+			error_msg "Removing the old checkout failed. Saved settings are in $ENV_BACKUP."
+		fi
+	elif [[ -e "$INSTALL_PATH" || -L "$INSTALL_PATH" ]]; then
+		# An empty destination is safe to replace; never remove an unknown checkout.
+		if ! rmdir -- "$INSTALL_PATH" &>>"$LOG_FILE"; then
+			rm -rf -- "$download_dir"
+			error_msg "The installation directory is not empty and has no .env. Check $INSTALL_PATH before retrying."
+		fi
+	fi
+	if ! mv -T -- "$download_dir/checkout" "$INSTALL_PATH" &>>"$LOG_FILE"; then
+		rm -rf -- "$download_dir"
+		error_msg "Moving the downloaded checkout failed. Check $INSTALL_PATH and preserve any backup.env before retrying."
+	fi
+	rmdir -- "$download_dir"
 }
 
 setup_docker_openwisp() {
@@ -472,7 +499,13 @@ if [[ "$action" != "help" ]]; then
 			echo "Cannot read --env-file: $env_path" >&2
 			exit 1
 		fi
-		env_path=$(realpath "$env_path") || exit 1
+		# A marker keeps command substitution from stripping newlines in filenames.
+		env_path=$(realpath -- "$env_path" && printf '.') || exit 1
+		env_path=${env_path%$'\n.'}
+		if [[ "$env_path" -ef "${USER_INSTALL_PATH}/autoinstall.log" ]]; then
+			echo "--env-file cannot point to the installer log. Move the configuration file and retry." >&2
+			exit 1
+		fi
 	fi
 fi
 

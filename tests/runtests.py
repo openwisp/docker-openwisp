@@ -2312,8 +2312,33 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                 check=True,
                 capture_output=True,
             )
+            # Exercise the fixture with signing enabled and no usable signer.
+            for key, value in (("tag.gpgSign", "true"), ("gpg.program", "/bin/false")):
+                subprocess.run(
+                    ["git", "-C", str(repository), "config", key, value],
+                    check=True,
+                    capture_output=True,
+                )
             subprocess.run(
-                ["git", "-C", str(repository), "tag", "26.09.3"],
+                ["git", "-C", str(repository), "tag", "--no-sign", "26.09.3"],
+                check=True,
+                capture_output=True,
+            )
+            for branch in ("archive/refs/heads/stable", "archive/refs/heads/master"):
+                subprocess.run(
+                    ["git", "-C", str(repository), "branch", branch],
+                    check=True,
+                    capture_output=True,
+                )
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(repository),
+                    "tag",
+                    "--no-sign",
+                    "archive/refs/tags/release",
+                ],
                 check=True,
                 capture_output=True,
             )
@@ -2324,6 +2349,8 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                     object_file.unlink()
             cases = (
                 ("missing-release", repository, "", "invalid-ref"),
+                ("stable", repository, "", "invalid-ref"),
+                ("release", repository, "", "invalid-ref"),
                 ("mast*", repository, "", "invalid-ref"),
                 ("edge", tmpdir / "missing-repository", "", "invalid-ref"),
                 ("edge", repository, "missing-branch", "invalid-ref"),
@@ -2331,7 +2358,10 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                 ("26.09.3", repository, "", "success"),
                 ("edge", repository, "master", "success"),
                 ("edge", repository, "", "occupied-path"),
+                ("edge", repository, "", "backup-directory"),
                 ("edge", broken_repository, "", "broken-clone"),
+                ("edge", repository, "", "partial-with-env"),
+                ("edge", repository, "", "partial-without-env"),
             )
             for index, (version, remote, branch, outcome) in enumerate(cases):
                 with self.subTest(
@@ -2345,7 +2375,11 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                         (checkout / ".env").write_text(content)
                     (checkout / "keep.txt").write_text("existing checkout")
                     backup = directory / "backup.env"
-                    backup.write_text("previous backup\n")
+                    if outcome == "backup-directory":
+                        backup.mkdir()
+                        (backup / "keep.txt").write_text("existing backup directory")
+                    else:
+                        backup.write_text("previous backup\n")
                     environment = os.environ.copy()
                     environment.update(
                         {
@@ -2359,19 +2393,124 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                             "TEST_LOG_FILE": str(directory / "install.log"),
                         }
                     )
+                    if outcome.startswith("partial-"):
+                        hooks = directory / "hooks"
+                        hooks.mkdir()
+                        hook = hooks / "post-checkout"
+                        shutil.copyfile(
+                            Path(self.root_location)
+                            / "tests/scripts/auto_install_checkout_failure.sh",
+                            hook,
+                        )
+                        hook.chmod(0o755)
+                        environment.update(
+                            {
+                                "GIT_CONFIG_COUNT": "1",
+                                "GIT_CONFIG_KEY_0": "core.hooksPath",
+                                "GIT_CONFIG_VALUE_0": str(hooks),
+                                "TEST_REMOVE_ENV": str(
+                                    outcome == "partial-without-env"
+                                ).lower(),
+                                "TEST_UPGRADE": "true",
+                                "SKIP_PULL": "true",
+                                "TEST_COMMANDS": str(directory / "commands.log"),
+                            }
+                        )
+                    arguments = [
+                        "bash",
+                        str(script),
+                        "--upgrade",
+                        "--non-interactive",
+                        "--version",
+                        version,
+                    ]
                     result = subprocess.run(
-                        [
-                            "bash",
-                            str(script),
-                            "--upgrade",
-                            "--non-interactive",
-                            "--version",
-                            version,
-                        ],
+                        arguments,
                         env=environment,
                         capture_output=True,
                         text=True,
                         timeout=10,
+                    )
+                    if outcome.startswith("partial-"):
+                        before_retry = {
+                            "temporary_downloads": list(
+                                directory.glob("existing checkout.download.*")
+                            ),
+                            "checkout": (
+                                (checkout / ".env").read_bytes()
+                                if (checkout / ".env").exists()
+                                else None
+                            ),
+                            "backup": backup.read_bytes(),
+                            "sentinel": (checkout / "keep.txt").exists(),
+                            "services_called": (directory / "commands.log").exists(),
+                        }
+                        hook.unlink()
+                        retry = subprocess.run(
+                            arguments,
+                            env=environment,
+                            capture_output=True,
+                            text=True,
+                            timeout=10,
+                        )
+                        with self.subTest(phase="failure"):
+                            self.assertEqual(
+                                result.returncode, 1, result.stdout + result.stderr
+                            )
+                            self.assertEqual(
+                                before_retry["checkout"],
+                                content.encode(),
+                                "Failed clone changed the live configuration",
+                            )
+                            self.assertEqual(
+                                before_retry["backup"],
+                                b"previous backup\n",
+                                "Failed clone overwrote an older backup",
+                            )
+                            self.assertTrue(
+                                before_retry["sentinel"],
+                                "Failed clone removed the live checkout",
+                            )
+                            self.assertEqual(
+                                before_retry["temporary_downloads"],
+                                [],
+                                "Failed clone left a temporary checkout",
+                            )
+                            self.assertFalse(
+                                before_retry["services_called"],
+                                "Services ran after a failed clone",
+                            )
+
+                        with self.subTest(phase="retry"):
+                            self.assertEqual(
+                                retry.returncode, 0, retry.stdout + retry.stderr
+                            )
+                            self.assertEqual(
+                                backup.read_bytes(),
+                                content.encode(),
+                                "Retry overwrote saved settings with defaults",
+                            )
+                            self.assertEqual(
+                                sorted(
+                                    (checkout / "started.env").read_text().splitlines()
+                                ),
+                                [
+                                    "DB_PASS=existing-password",
+                                    "DEV_MODE=False",
+                                    "OPENWISP_VERSION=edge",
+                                ],
+                            )
+                            self.assertFalse((checkout / "keep.txt").exists())
+                            self.assertEqual(
+                                (directory / "commands.log").read_text().splitlines(),
+                                ["docker compose down", "make start"],
+                            )
+                        self.assertEqual(
+                            list(directory.glob("existing checkout.download.*")), []
+                        )
+                        continue
+                    self.assertEqual(
+                        list(directory.glob("existing checkout.download.*")), []
                     )
                     if outcome == "success":
                         self.assertEqual(
@@ -2387,9 +2526,29 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                             result.returncode, 1, result.stdout + result.stderr
                         )
                         self.assertNotIn("Download completed.", result.stdout)
-                        self.assertIn(str(backup), result.stdout)
-                        self.assertIn("Retry", result.stdout)
-                        self.assertEqual(backup.read_text(), content)
+                        self.assertTrue(
+                            (checkout / ".env").is_file(),
+                            "Failed clone removed the live configuration",
+                        )
+                        self.assertEqual((checkout / ".env").read_text(), content)
+                        self.assertEqual(
+                            (checkout / "keep.txt").read_text(), "existing checkout"
+                        )
+                        self.assertEqual(backup.read_text(), "previous backup\n")
+                    elif outcome == "backup-directory":
+                        self.assertEqual(
+                            result.returncode, 1, result.stdout + result.stderr
+                        )
+                        self.assertEqual((checkout / ".env").read_text(), content)
+                        self.assertTrue((checkout / "keep.txt").is_file())
+                        self.assertEqual(
+                            (backup / "keep.txt").read_text(),
+                            "existing backup directory",
+                        )
+                        self.assertFalse(
+                            (backup / ".env").exists(),
+                            "Settings moved into a backup directory",
+                        )
                     elif outcome == "occupied-path":
                         self.assertEqual(
                             result.returncode, 1, result.stdout + result.stderr
@@ -2401,6 +2560,9 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                         self.assertEqual(backup.read_text(), "previous backup\n")
                         self.assertNotIn(str(backup), result.stdout)
                     else:
+                        self.assertIn(
+                            "Cannot find or access version/branch", result.stdout
+                        )
                         self.assertTrue(
                             (checkout / "keep.txt").is_file(),
                             "Failed download removed the existing checkout.",
@@ -2410,6 +2572,62 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                         self.assertEqual(
                             result.returncode, 1, result.stdout + result.stderr
                         )
+
+    def test_auto_install_rejects_configuration_in_log(self):
+        script = Path(self.root_location) / "deploy/auto-install.sh"
+        command = (
+            "source <(sed '/^## Init script$/,$d' \"$AUTO_INSTALL_SCRIPT\"); "
+            "printf 'Validated'"
+        )
+        for alias in ("direct", "symlink", "hardlink", "normal"):
+            with self.subTest(alias=alias):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    directory = Path(tmpdir)
+                    log = directory / "autoinstall.log"
+                    content = b"DB_PASS=keep-this-test-value\n"
+                    log.write_bytes(content)
+                    supplied = log
+                    if alias != "direct":
+                        supplied = directory / "supplied.env"
+                        if alias == "symlink":
+                            supplied.symlink_to(log)
+                        elif alias == "hardlink":
+                            os.link(log, supplied)
+                        else:
+                            supplied.write_bytes(content)
+                    environment = os.environ.copy()
+                    environment["AUTO_INSTALL_SCRIPT"] = str(script)
+                    result = subprocess.run(
+                        [
+                            "bash",
+                            "-c",
+                            command,
+                            "bash",
+                            "--install",
+                            str(directory),
+                            "--non-interactive",
+                            "--version",
+                            "edge",
+                            "--env-file",
+                            str(supplied),
+                        ],
+                        env=environment,
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    self.assertEqual(
+                        result.returncode,
+                        0 if alias == "normal" else 1,
+                        result.stdout + result.stderr,
+                    )
+                    self.assertEqual(log.read_bytes(), content)
+                    self.assertEqual(supplied.read_bytes(), content)
+                    if alias == "normal":
+                        self.assertEqual(result.stdout, "Validated")
+                    else:
+                        self.assertIn("installer log", result.stderr)
+                        self.assertNotIn("Validated", result.stdout)
 
     def test_auto_install_options_preserve_configuration(self):
         """Preserve supplied settings when staging and replacing the checkout."""
@@ -2456,6 +2674,8 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                 "install with spaces/supplied config.env",
                 "config.env",
                 "linked config.env",
+                "newline config.env\n",
+                "newline config.env\n\n",
             )
         )
         cases = tuple((*case, False) for case in cases) + (
@@ -2492,6 +2712,10 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                         "DB_PASS=existing-password\n"
                     )
                     supplied_file.write_text(content)
+                    if filename.endswith("\n"):
+                        (tmpdir / filename.rstrip("\n")).write_text(
+                            "DB_PASS=wrong-file\n"
+                        )
                     is_staged_file = staged_file.exists() and supplied_file.samefile(
                         staged_file
                     )
