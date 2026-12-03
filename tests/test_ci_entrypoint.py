@@ -99,8 +99,7 @@ class CiEntrypointTests(unittest.TestCase):
                         with self.assertRaises(SystemExit) as result:
                             runpy.run_path(str(ROOT / "runtests"), run_name="__main__")
                 self.assertEqual(result.exception.code, 0)
-                self.assertEqual(
-                    call.call_args.args[0],
+                call.assert_called_once_with(
                     [
                         sys.executable,
                         "-m",
