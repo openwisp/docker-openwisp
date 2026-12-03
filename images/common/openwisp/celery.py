@@ -20,6 +20,7 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "openwisp.settings")
     {},
     {},
 )
+firmware_schedule = {}
 task_routes = {}
 
 if env_bool(os.environ.get("USE_OPENWISP_CELERY_NETWORK")):
@@ -46,6 +47,29 @@ if env_bool(os.environ.get("USE_OPENWISP_FIRMWARE")) and env_bool(
     }
     task_routes["openwisp_firmware_upgrader.tasks.batch_upgrade_operation"] = {
         "queue": "firmware_upgrader"
+    }
+    check_pending_minutes = int(
+        os.environ.get("OPENWISP_FIRMWARE_UPGRADER_CHECK_PENDING_FREQUENCY", "10")
+    )
+    reminder_scan_minutes = int(
+        os.environ.get("OPENWISP_FIRMWARE_UPGRADER_REMINDER_FREQUENCY", "10080")
+    )
+    execute_scheduled_minutes = int(
+        os.environ.get("OPENWISP_FIRMWARE_UPGRADER_SCHEDULED_UPGRADE_FREQUENCY", "1")
+    )
+    firmware_schedule = {
+        "check_pending_upgrades": {
+            "task": "openwisp_firmware_upgrader.tasks.check_pending_upgrades",
+            "schedule": timedelta(minutes=check_pending_minutes),
+        },
+        "send_pending_upgrade_reminders": {
+            "task": "openwisp_firmware_upgrader.tasks.send_pending_upgrade_reminders",
+            "schedule": timedelta(minutes=reminder_scan_minutes),
+        },
+        "execute_scheduled_upgrades": {
+            "task": "openwisp_firmware_upgrader.tasks.execute_scheduled_upgrades",
+            "schedule": timedelta(minutes=execute_scheduled_minutes),
+        },
     }
 
 if env_bool(os.environ.get("USE_OPENWISP_RADIUS")):
@@ -118,6 +142,7 @@ app = Celery(
         **notification_schedule,
         **monitoring_schedule,
         **metric_collection_schedule,
+        **firmware_schedule,
     },
 )
 app.config_from_object("django.conf:settings", namespace="CELERY")
