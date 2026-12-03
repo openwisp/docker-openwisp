@@ -214,6 +214,67 @@ class Test1Dashboard(BaseTestUtils, unittest.TestCase):
                 {},
             )
 
+    def test_firmware_beat_schedule_rejects_non_positive_intervals(self):
+        with self.subTest("Zero pending-upgrade interval"):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "OPENWISP_FIRMWARE_UPGRADER_CHECK_PENDING_FREQUENCY "
+                "must be a positive integer",
+            ):
+                self._firmware_beat_schedule(
+                    OPENWISP_FIRMWARE_UPGRADER_CHECK_PENDING_FREQUENCY="0"
+                )
+
+        with self.subTest("Negative pending-upgrade interval"):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "OPENWISP_FIRMWARE_UPGRADER_CHECK_PENDING_FREQUENCY "
+                "must be a positive integer",
+            ):
+                self._firmware_beat_schedule(
+                    OPENWISP_FIRMWARE_UPGRADER_CHECK_PENDING_FREQUENCY="-1"
+                )
+
+        with self.subTest("Zero reminder interval"):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "OPENWISP_FIRMWARE_UPGRADER_REMINDER_FREQUENCY "
+                "must be a positive integer",
+            ):
+                self._firmware_beat_schedule(
+                    OPENWISP_FIRMWARE_UPGRADER_REMINDER_FREQUENCY="0"
+                )
+
+        with self.subTest("Negative reminder interval"):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "OPENWISP_FIRMWARE_UPGRADER_REMINDER_FREQUENCY "
+                "must be a positive integer",
+            ):
+                self._firmware_beat_schedule(
+                    OPENWISP_FIRMWARE_UPGRADER_REMINDER_FREQUENCY="-1"
+                )
+
+        with self.subTest("Zero scheduled-upgrade interval"):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "OPENWISP_FIRMWARE_UPGRADER_SCHEDULED_UPGRADE_FREQUENCY "
+                "must be a positive integer",
+            ):
+                self._firmware_beat_schedule(
+                    OPENWISP_FIRMWARE_UPGRADER_SCHEDULED_UPGRADE_FREQUENCY="0"
+                )
+
+        with self.subTest("Negative scheduled-upgrade interval"):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "OPENWISP_FIRMWARE_UPGRADER_SCHEDULED_UPGRADE_FREQUENCY "
+                "must be a positive integer",
+            ):
+                self._firmware_beat_schedule(
+                    OPENWISP_FIRMWARE_UPGRADER_SCHEDULED_UPGRADE_FREQUENCY="-1"
+                )
+
 
 class TestInitialData(BaseTestUtils, unittest.TestCase):
     """Tests for default data created before the dashboard starts."""
