@@ -57,20 +57,6 @@ if env_bool(os.environ.get("USE_OPENWISP_FIRMWARE")) and env_bool(
     execute_scheduled_minutes = int(
         os.environ.get("OPENWISP_FIRMWARE_UPGRADER_SCHEDULED_UPGRADE_FREQUENCY", "1")
     )
-    # Non-positive intervals are always due in Beat and can flood the queues.
-    for name, minutes in (
-        (
-            "OPENWISP_FIRMWARE_UPGRADER_CHECK_PENDING_FREQUENCY",
-            check_pending_minutes,
-        ),
-        ("OPENWISP_FIRMWARE_UPGRADER_REMINDER_FREQUENCY", reminder_scan_minutes),
-        (
-            "OPENWISP_FIRMWARE_UPGRADER_SCHEDULED_UPGRADE_FREQUENCY",
-            execute_scheduled_minutes,
-        ),
-    ):
-        if minutes <= 0:
-            raise ValueError(f"{name} must be a positive integer")
     firmware_schedule = {
         "check_pending_upgrades": {
             "task": "openwisp_firmware_upgrader.tasks.check_pending_upgrades",
