@@ -20,26 +20,40 @@ get_env() { grep "^$1=" "$2" | cut -d'=' -f 2-50; }
 set_env() {
 	local env_file=$INSTALL_PATH/.env
 	local temp_file
-	# Append only absent variables, preserving existing configuration entries.
-	if ! grep -q "^$1=" "$env_file"; then
-		# Separate the assignment from an unterminated final configuration line.
-		if [[ -s "$env_file" && -n "$(tail -c 1 "$env_file")" ]]; then
-			printf '\n' >>"$env_file"
-		fi
-		printf '%s=%s\n' "$1" "$2" >>"$env_file"
-	else
-		# Rewrite the file to keep values literal and avoid evaluating user input.
-		temp_file=$(mktemp "$env_file.XXXXXX")
-		while IFS= read -r env_line || [ -n "$env_line" ]; do
+	[[ -f "$env_file" && -r "$env_file" ]] || error_msg "Cannot read the configuration file."
+	temp_file=$(mktemp "$env_file.XXXXXX") || error_msg "Creating the configuration file failed."
+	if ! (
+		while IFS= read -r env_line || [[ -n "$env_line" ]]; do
 			if [[ "$env_line" == "$1="* ]]; then
-				printf '%s=%s\n' "$1" "$2"
+				printf '%s=%s\n' "$1" "$2" || exit 1
 			else
-				printf '%s\n' "$env_line"
+				printf '%s\n' "$env_line" || exit 1
 			fi
-		done <"$env_file" >"$temp_file"
-		chmod --reference="$env_file" "$temp_file"
-		mv "$temp_file" "$env_file"
+		done <"$env_file" || exit 1
+		if ! grep -q "^$1=" "$env_file"; then
+			printf '%s=%s\n' "$1" "$2"
+		fi
+	) >"$temp_file" ||
+		! chmod --reference="$env_file" "$temp_file" ||
+		! mv -T -- "$temp_file" "$env_file"; then
+		rm -f -- "$temp_file"
+		error_msg "Updating configuration failed."
 	fi
+}
+
+# Publish complete copies without following destination symlinks or directories.
+copy_env() {
+	local source="$1" target="$2" temporary
+	[[ ! -d "$target" ]] || return 1
+	temporary=$(mktemp "${target}.XXXXXX") || return 1
+	if ! cp -p -- "$source" "$temporary" || ! mv -T -- "$temporary" "$target"; then
+		rm -f -- "$temporary"
+		return 1
+	fi
+}
+
+finish_configuration() {
+	rm -f -- "$ENV_BACKUP.pending" || error_msg "Removing the recovery backup failed. Preserve $ENV_BACKUP.pending before retrying."
 }
 
 check_status() {
@@ -77,9 +91,17 @@ error_msg_with_continue() {
 	fi
 }
 
+apt_install() {
+	local options=(--yes)
+	if [[ "$non_interactive" == true ]]; then
+		options+=(-o Dpkg::Options::=--force-confold)
+	fi
+	apt "${options[@]}" install "$@"
+}
+
 apt_dependenices_setup() {
 	start_step "Setting up dependencies..."
-	apt --yes install python3 python3-pip git python3-dev gawk libffi-dev libssl-dev gcc make curl jq &>>"$LOG_FILE"
+	apt_install python3 python3-pip git python3-dev gawk libffi-dev libssl-dev gcc make curl jq &>>"$LOG_FILE"
 	check_status $? "Python dependencies installation failed."
 }
 
@@ -108,16 +130,17 @@ setup_docker() {
 	fi
 }
 
-download_docker_openwisp() {
-	local openwisp_version="$1"
+download_docker_openwisp() (
+	local version="$1"
 	local remote_refs ref download_dir
+	local pending="$ENV_BACKUP.pending"
 	local ref_exists=false
 	start_step "Downloading docker-openwisp..."
 	if [ -z "$GIT_BRANCH" ]; then
-		if [[ "$openwisp_version" == "edge" ]]; then
+		if [[ "$version" == "edge" ]]; then
 			GIT_BRANCH="master"
 		else
-			GIT_BRANCH="$openwisp_version"
+			GIT_BRANCH="$version"
 		fi
 	fi
 
@@ -138,32 +161,39 @@ download_docker_openwisp() {
 	# A failed checkout may leave a default .env. Keep it away from live settings
 	# so a retry cannot mistake it for the configuration that needs backing up.
 	download_dir=$(mktemp -d "${INSTALL_PATH}.download.XXXXXX") || error_msg "Creating the download directory failed."
+	trap 'rm -rf -- "$download_dir"' EXIT
+	trap 'exit 1' HUP INT TERM
 	if ! git clone --depth 1 --branch "$GIT_BRANCH" -- "$GIT_PATH" "$download_dir/checkout" &>>"$LOG_FILE"; then
-		rm -rf -- "$download_dir"
 		error_msg "docker-openwisp download failed. The existing checkout and backup were not replaced. Fix the download and retry."
 	fi
-	if [[ -f "$INSTALL_PATH/.env" ]]; then
-		if ! mv -T -- "$INSTALL_PATH/.env" "$ENV_BACKUP" &>>"$LOG_FILE"; then
-			rm -rf -- "$download_dir"
+	# A pending copy remains authoritative across interrupted restores and retries.
+	if [[ -e "$pending" || -L "$pending" ]]; then
+		if [[ ! -f "$pending" || -L "$pending" ]]; then
+			error_msg "Invalid recovery backup at $pending. Preserve it and inspect the installation before retrying."
+		fi
+	elif [[ -f "$INSTALL_PATH/.env" ]]; then
+		if ! copy_env "$INSTALL_PATH/.env" "$pending" &>>"$LOG_FILE"; then
+			error_msg "Saving the recovery configuration failed."
+		fi
+	fi
+	if [[ -f "$pending" ]]; then
+		if ! copy_env "$pending" "$ENV_BACKUP" &>>"$LOG_FILE"; then
 			error_msg "Saving the existing configuration failed."
 		fi
 		if ! rm -rf -- "$INSTALL_PATH" &>>"$LOG_FILE"; then
-			rm -rf -- "$download_dir"
-			error_msg "Removing the old checkout failed. Saved settings are in $ENV_BACKUP."
+			error_msg "Removing the old checkout failed. Saved settings are in $pending."
 		fi
 	elif [[ -e "$INSTALL_PATH" || -L "$INSTALL_PATH" ]]; then
 		# An empty destination is safe to replace; never remove an unknown checkout.
 		if ! rmdir -- "$INSTALL_PATH" &>>"$LOG_FILE"; then
-			rm -rf -- "$download_dir"
 			error_msg "The installation directory is not empty and has no .env. Check $INSTALL_PATH before retrying."
 		fi
 	fi
 	if ! mv -T -- "$download_dir/checkout" "$INSTALL_PATH" &>>"$LOG_FILE"; then
-		rm -rf -- "$download_dir"
 		error_msg "Moving the downloaded checkout failed. Check $INSTALL_PATH and preserve any backup.env before retrying."
 	fi
 	rmdir -- "$download_dir"
-}
+)
 
 setup_docker_openwisp() {
 	local use_env_file=false
@@ -205,24 +235,14 @@ setup_docker_openwisp() {
 		echo -ne ${GRN}"(5/5) Use Let's Encrypt SSL? (y/N, blank for no): "${NON}
 		read use_letsencrypt
 	else
-		# A staging symlink may point into the checkout that will be replaced.
-		if [[ -L "$ENV_USER" ]]; then
-			local staged_env
-			staged_env=$(mktemp "${ENV_USER}.XXXXXX") || error_msg "Creating the staging file failed."
-			if ! cp "$env_path" "$staged_env" &>>"$LOG_FILE" ||
-				! mv -f "$staged_env" "$ENV_USER" &>>"$LOG_FILE"; then
-				rm -f "$staged_env"
-				error_msg "Copying the supplied .env file failed."
-			fi
-		elif [[ ! "$env_path" -ef "$ENV_USER" ]]; then
-			cp "$env_path" "$ENV_USER" &>>"$LOG_FILE"
-			check_status $? "Copying the supplied .env file failed."
+		if ! copy_env "$env_path" "$ENV_USER" &>>"$LOG_FILE"; then
+			error_msg "Copying the supplied .env to the staging file failed."
 		fi
 		use_env_file=true
 	fi
 	echo ""
 
-	download_docker_openwisp "$openwisp_version"
+	download_docker_openwisp "$openwisp_version" || exit 1
 
 	cd "$INSTALL_PATH" &>>"$LOG_FILE"
 	check_status $? "docker-openwisp download failed."
@@ -277,8 +297,7 @@ setup_docker_openwisp() {
 		set_env "POSTFIX_ALLOWED_SENDER_DOMAINS" "$hostname"
 		set_env "POSTFIX_MYHOSTNAME" "$hostname"
 	else
-		mv "$ENV_USER" "$INSTALL_PATH/.env" &>>"$LOG_FILE"
-		rm -rf "$ENV_USER" &>>"$LOG_FILE"
+		copy_env "$ENV_USER" "$INSTALL_PATH/.env" &>>"$LOG_FILE" || error_msg "Restoring the staged configuration failed. Preserve $ENV_USER before retrying."
 	fi
 	# The selected version takes precedence over a supplied .env image tag.
 	set_env "OPENWISP_VERSION" "$openwisp_version"
@@ -289,6 +308,10 @@ setup_docker_openwisp() {
 	start_step "Starting images docker-openwisp (this will take a while)..."
 	make start -C "$INSTALL_PATH/" &>>"$LOG_FILE"
 	check_status $? "Starting openwisp failed."
+	finish_configuration
+	if [[ "$use_env_file" == true ]]; then
+		rm -f -- "$ENV_USER" || error_msg "Removing the staging file failed."
+	fi
 }
 
 upgrade_docker_openwisp() {
@@ -301,7 +324,7 @@ upgrade_docker_openwisp() {
 	get_version_from_user
 	echo ""
 
-	download_docker_openwisp "$openwisp_version"
+	download_docker_openwisp "$openwisp_version" || exit 1
 
 	cd "$INSTALL_PATH" &>>"$LOG_FILE"
 	check_status $? "docker-openwisp download failed."
@@ -311,7 +334,7 @@ upgrade_docker_openwisp() {
 	while IFS= read -r line || [[ -n "$line" ]]; do
 		[[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
 		set_env "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
-	done <"$ENV_BACKUP"
+	done <"$ENV_BACKUP" || error_msg "Reading the saved configuration failed."
 	# Apply the selected version last so the backup cannot restore the old image tag.
 	set_env "OPENWISP_VERSION" "$openwisp_version"
 	set_env "DEV_MODE" "False"
@@ -335,6 +358,7 @@ upgrade_docker_openwisp() {
 	start_step "Starting images docker-openwisp (this will take a while)..."
 	make start -C "$INSTALL_PATH/" SKIP_PULL=true &>>"$LOG_FILE"
 	check_status $? "Starting openwisp failed."
+	finish_configuration
 }
 
 give_information_to_user() {
@@ -343,6 +367,10 @@ give_information_to_user() {
 	db_pass=$(get_env "DB_PASS" "$INSTALL_PATH/.env")
 
 	echo -e ${GRN}"\nYour setup is ready, your dashboard should be available on https://${dashboard_domain} in 2 minutes.\n"
+	if [[ "$non_interactive" == true ]]; then
+		echo "Change the default dashboard login after installation. Database credentials are stored in $INSTALL_PATH/.env."
+		return
+	fi
 	echo -e "You can login on the dashboard with"
 	echo -e "    username: admin"
 	echo -e "    password: admin"
@@ -395,7 +423,7 @@ init_setup() {
 
 	start_step "Checking your system capabilities..."
 	apt update &>>"$LOG_FILE"
-	apt -qq --yes install lsb-release &>>"$LOG_FILE"
+	apt_install lsb-release &>>"$LOG_FILE"
 	system_id=$(lsb_release --id --short)
 	system_release=$(lsb_release --release --short)
 	incompatible_message="$system_id $system_release is not supported. Installation might fail, continue anyway? (Y/n): "
@@ -437,6 +465,20 @@ init_help() {
 	echo -e "  --non-interactive: Never prompt; requires --version and, for installation, --env-file"
 	echo -e "  -h, --help: See this help message"
 	echo -e ${NON}
+}
+
+valid_version() {
+	local name="$1" component
+	local LC_ALL=C
+	case "$name" in
+	'' | -* | /* | */ | *..* | *//* | *'@{'* | *[[:cntrl:][:space:]~^:?*\\\[]* | *.) return 1 ;;
+	esac
+	while [[ -n "$name" ]]; do
+		component=${name%%/*}
+		[[ "$component" != .* && "$component" != *.lock ]] || return 1
+		[[ "$name" == */* ]] || break
+		name=${name#*/}
+	done
 }
 
 ## Parse command line arguments
@@ -482,6 +524,10 @@ done
 
 # Validate options before creating directories, installing packages, or replacing files.
 if [[ "$action" != "help" ]]; then
+	if [[ -n "$openwisp_version" ]] && ! valid_version "$openwisp_version"; then
+		echo "Invalid --version: $openwisp_version" >&2
+		exit 1
+	fi
 	if [[ "$non_interactive" == true && -z "$openwisp_version" ]]; then
 		echo "--version is required in non-interactive mode." >&2
 		exit 1

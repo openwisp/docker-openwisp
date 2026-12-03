@@ -20,6 +20,6 @@ make() {
 if [[ "${TEST_UPGRADE:-false}" == true ]]; then
 	upgrade_docker_openwisp
 else
-	download_docker_openwisp "$openwisp_version"
+	download_docker_openwisp "$openwisp_version" || exit 1
 fi
 printf 'Download completed.\n'

@@ -112,11 +112,15 @@ selected version, and sets ``DEV_MODE=False``.
 installation. Missing values or unreadable files cause an error before
 system setup begins. Unsupported operating systems are rejected without
 asking for confirmation. Git terminal credential prompts are disabled in
-this mode. Without ``--non-interactive``, omitted options are prompted for
-as usual; piped answers remain supported. Prompted version and
-configuration path answers have surrounding spaces/tabs and trailing CRLF
-whitespace removed; command-line values are taken literally. The supplied
-configuration must not be the installer log (including a link to it).
+this mode. The unattended completion message does not print database
+credentials; these remain in the installed ``.env`` file. Package
+installation keeps locally modified system configuration files in
+unattended mode. Without ``--non-interactive``, omitted options are
+prompted for as usual; piped answers remain supported. Prompted version
+and configuration path answers have surrounding spaces/tabs and trailing
+CRLF whitespace removed; command-line values are taken literally. The
+supplied configuration must not be the installer log (including a link to
+it).
 
 Installation and upgrade both check the requested branch or tag before
 replacing an existing checkout.
@@ -160,9 +164,18 @@ The download completes in a temporary directory before the existing
 checkout or ``backup.env`` is replaced. If cloning or checkout fails, the
 existing files are kept unchanged. Fix the download issue and retry with
 the same installation directory. After a successful download, the existing
-configuration is saved to ``backup.env`` and restored during the upgrade.
-Keep that backup until the upgrade succeeds. A non-empty destination
-without ``.env`` is not removed automatically; inspect it before retrying.
+configuration is saved to ``backup.env.pending`` and ``backup.env`` and
+restored during the upgrade. The pending copy is kept until startup
+succeeds. If an upgrade stops while restoring settings or starting
+services, retrying uses that original copy instead of the partially
+restored ``.env``. Do not edit or remove either backup while recovering an
+interrupted upgrade. After success, the pending copy is removed and
+``backup.env`` remains.
+
+A non-empty destination without ``.env`` or a pending recovery backup is
+not removed automatically; inspect it before retrying. A supplied settings
+file is staged at ``config.env`` until installation succeeds; an existing
+directory at that path is rejected without changing it.
 
 The upgrade requires Docker Compose 2.33.1 or later. If Compose is missing
 or older, the script stops before replacing the existing installation.

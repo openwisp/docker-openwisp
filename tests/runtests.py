@@ -2277,6 +2277,72 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                 self.assertIn(message, result.stderr)
                 self.assertNotIn("Checking your system capabilities", result.stdout)
 
+    def test_auto_install_rejects_malformed_version_before_setup(self):
+        command = (
+            "source <(sed '/^## Init script$/,$d' \"$AUTO_INSTALL_SCRIPT\"); "
+            "printf 'setup reached'"
+        )
+        invalid = (
+            "bad ref",
+            "mast*",
+            "a..b",
+            "a@{b",
+            "a?b",
+            "a[b",
+            "a\\b",
+            "a~b",
+            "a^b",
+            "a:b",
+            "a\tb",
+            "a\x7fb",
+            "/start",
+            "end/",
+            "a//b",
+            "a/.hidden",
+            "a.lock/b",
+            "end.",
+        )
+        valid = ("edge", "26.09.3", "feature/path", "v1+build", "a@b", "UPPER_case")
+        for version in (*invalid, *valid):
+            with self.subTest(version=version):
+                environment = os.environ.copy()
+                environment["AUTO_INSTALL_SCRIPT"] = str(
+                    Path(self.root_location) / "deploy/auto-install.sh"
+                )
+                result = subprocess.run(
+                    [
+                        "bash",
+                        "-c",
+                        command,
+                        "bash",
+                        "--upgrade",
+                        "--non-interactive",
+                        "--version",
+                        version,
+                    ],
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                self.assertEqual(
+                    result.returncode,
+                    1 if version in invalid else 0,
+                    result.stdout + result.stderr,
+                )
+                if version in invalid:
+                    self.assertIn("Invalid --version", result.stderr)
+                    self.assertNotIn("setup reached", result.stdout)
+                else:
+                    self.assertEqual(result.stdout, "setup reached")
+
+    @mock.patch.dict(
+        os.environ,
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_COUNT="0",
+        GIT_CONFIG_PARAMETERS="",
+    )
     def test_auto_install_download_validates_version_before_replacing_checkout(self):
         """Invalid releases and unavailable repositories preserve existing files."""
         script = Path(self.root_location) / "tests/scripts/auto_install_download.sh"
@@ -2351,7 +2417,7 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                 ("missing-release", repository, "", "invalid-ref"),
                 ("stable", repository, "", "invalid-ref"),
                 ("release", repository, "", "invalid-ref"),
-                ("mast*", repository, "", "invalid-ref"),
+                ("mast*", repository, "", "invalid-syntax"),
                 ("edge", tmpdir / "missing-repository", "", "invalid-ref"),
                 ("edge", repository, "missing-branch", "invalid-ref"),
                 ("edge", repository, "", "success"),
@@ -2560,9 +2626,12 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                         self.assertEqual(backup.read_text(), "previous backup\n")
                         self.assertNotIn(str(backup), result.stdout)
                     else:
-                        self.assertIn(
-                            "Cannot find or access version/branch", result.stdout
-                        )
+                        if outcome == "invalid-syntax":
+                            self.assertIn("Invalid --version", result.stderr)
+                        else:
+                            self.assertIn(
+                                "Cannot find or access version/branch", result.stdout
+                            )
                         self.assertTrue(
                             (checkout / "keep.txt").is_file(),
                             "Failed download removed the existing checkout.",
@@ -2572,6 +2641,376 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                         self.assertEqual(
                             result.returncode, 1, result.stdout + result.stderr
                         )
+
+    @mock.patch.dict(
+        os.environ,
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_COUNT="0",
+        GIT_CONFIG_PARAMETERS="",
+    )
+    def test_auto_install_retries_preserve_original_settings(self):
+        """Keep original settings through failure, retry and a later upgrade."""
+        script = Path(self.root_location) / "tests/scripts/auto_install_recovery.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            remote = root / "remote"
+            subprocess.run(
+                ["git", "init", "-b", "master", str(remote)],
+                check=True,
+                capture_output=True,
+            )
+            (remote / ".env").write_text(
+                "DB_PASS=default-password\nDJANGO_SECRET_KEY=default-key\n"
+                "DEV_MODE=True\nNEW_DEFAULT=added\n"
+            )
+            subprocess.run(
+                ["git", "-C", str(remote), "add", ".env"],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(remote),
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-m",
+                    "Fixture",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            original = (
+                "DB_PASS=operator-password\nDJANGO_SECRET_KEY=operator-key\n"
+                "DEV_MODE=True\n"
+            )
+            expected = [
+                "DB_PASS=operator-password",
+                "DJANGO_SECRET_KEY=operator-key",
+                "DEV_MODE=False",
+                "NEW_DEFAULT=added",
+                "OPENWISP_VERSION=edge",
+            ]
+            failures = (
+                "pending-directory",
+                "pending-symlink",
+                "pending-copy",
+                "pending-move",
+                "after-pending",
+                "backup-copy",
+                "backup-move",
+                "after-backup",
+                "remove-checkout",
+                "checkout-move",
+                "after-checkout",
+                "settings-move",
+                "settings-mode",
+                "restore",
+                "restore-kill",
+                "make-pull",
+                "docker-pull",
+                "docker-down",
+                "make-start",
+                "finish",
+            )
+            cases = [("upgrade", failure) for failure in failures]
+            cases += [
+                ("install", failure)
+                for failure in (
+                    "staging-copy",
+                    "staging-move",
+                    "restore-copy",
+                    "settings-move",
+                    "make-start",
+                    "finish",
+                )
+            ]
+            for action, failure in cases:
+                with self.subTest(action=action, failure=failure):
+                    folder = root / (action + "-" + failure)
+                    checkout = folder / "checkout with spaces"
+                    checkout.mkdir(parents=True)
+                    (checkout / ".env").write_text(original)
+                    (checkout / ".env").chmod(0o600)
+                    backup = folder / "backup.env"
+                    backup.write_text("previous successful backup\n")
+                    pending = folder / "backup.env.pending"
+                    if failure == "pending-directory":
+                        pending.mkdir()
+                    elif failure == "pending-symlink":
+                        pending.symlink_to(backup)
+                    if action == "install":
+                        (folder / "config.env").write_text(original)
+                    started = folder / "started.env"
+                    environment = os.environ.copy()
+                    environment.update(
+                        AUTO_INSTALL_SCRIPT=str(
+                            Path(self.root_location) / "deploy/auto-install.sh"
+                        ),
+                        GIT_PATH=str(remote),
+                        GIT_BRANCH="",
+                        SKIP_PULL="false",
+                        TEST_INSTALL_PATH=str(checkout),
+                        TEST_ENV_BACKUP=str(backup),
+                        TEST_ENV_USER=str(folder / "config.env"),
+                        TEST_LOG_FILE=str(folder / "install.log"),
+                        TEST_STARTED=str(started),
+                        TEST_COMMANDS=str(folder / "commands.log"),
+                        TEST_FAILURE=failure,
+                    )
+                    args = [
+                        "bash",
+                        str(script),
+                        "--" + action,
+                        "--non-interactive",
+                        "--version",
+                        "edge",
+                    ]
+                    if action == "install":
+                        args += ["--env-file", str(folder / "config.env")]
+                    failed = subprocess.run(
+                        args,
+                        env=environment,
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
+                    self.assertNotEqual(
+                        failed.returncode,
+                        0,
+                        "Injected failure was ignored: " + failed.stdout,
+                    )
+                    if failure not in ("make-start", "finish"):
+                        self.assertFalse(
+                            started.exists(),
+                            "Services started after an earlier failure",
+                        )
+                    if failure in (
+                        "pending-copy",
+                        "pending-move",
+                        "staging-move",
+                        "staging-copy",
+                        "pending-directory",
+                        "pending-symlink",
+                    ):
+                        self.assertEqual((checkout / ".env").read_text(), original)
+                        self.assertEqual(
+                            backup.read_text(), "previous successful backup\n"
+                        )
+                    else:
+                        self.assertTrue(
+                            pending.is_file(), "Original recovery backup is missing"
+                        )
+                        self.assertEqual(pending.read_text(), original)
+                        self.assertEqual(pending.stat().st_mode & 0o777, 0o600)
+                    if failure == "pending-directory":
+                        self.assertTrue(pending.is_dir())
+                        pending.rmdir()
+                    elif failure == "pending-symlink":
+                        self.assertTrue(pending.is_symlink())
+                        pending.unlink()
+                    environment["TEST_FAILURE"] = ""
+                    retry = subprocess.run(
+                        args,
+                        env=environment,
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
+                    self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
+                    started_expected = (
+                        expected
+                        if action == "upgrade"
+                        else [
+                            line
+                            for line in expected
+                            if not line.startswith("NEW_DEFAULT=")
+                        ]
+                    )
+                    self.assertEqual(
+                        sorted(started.read_text().splitlines()),
+                        sorted(started_expected),
+                    )
+                    self.assertEqual(
+                        backup.read_text(),
+                        original,
+                        "Retry replaced the original backup",
+                    )
+                    self.assertFalse(
+                        pending.exists(),
+                        "Successful upgrade left an active recovery backup",
+                    )
+                    self.assertEqual(
+                        list(folder.glob("checkout with spaces.download.*")), []
+                    )
+                    # A later upgrade must save the new settings.
+                    changed = original.replace("operator-key", "later-operator-key")
+                    (checkout / ".env").write_text(changed)
+                    later = subprocess.run(
+                        [
+                            "bash",
+                            str(script),
+                            "--upgrade",
+                            "--non-interactive",
+                            "--version",
+                            "edge",
+                        ],
+                        env=environment,
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
+                    self.assertEqual(later.returncode, 0, later.stdout + later.stderr)
+                    self.assertEqual(backup.read_text(), changed)
+                    self.assertIn(
+                        "DJANGO_SECRET_KEY=later-operator-key", started.read_text()
+                    )
+
+    def test_auto_install_keeps_modified_package_configuration(self):
+        script = Path(self.root_location) / "tests/scripts/auto_install_packages.sh"
+        for unattended in (False, True):
+            with self.subTest(unattended=unattended):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    environment = os.environ.copy()
+                    environment.update(
+                        AUTO_INSTALL_SCRIPT=str(
+                            Path(self.root_location) / "deploy/auto-install.sh"
+                        ),
+                        TEST_DIRECTORY=tmpdir,
+                    )
+                    args = ["bash", str(script), "--upgrade", "--version", "edge"]
+                    if unattended:
+                        args.append("--non-interactive")
+                    result = subprocess.run(
+                        args,
+                        env=environment,
+                        input="" if unattended else "N\n",
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    log = (root / "install.log").read_text()
+                    self.assertEqual(
+                        result.returncode, 0, result.stdout + result.stderr + log
+                    )
+                    self.assertEqual(
+                        (root / "root/etc/openwisp-config-test.conf").read_text(),
+                        "operator configuration\n",
+                    )
+                    self.assertEqual("What would you like to do" in log, not unattended)
+                    status = (root / "root/var/lib/dpkg/status").read_text()
+                    self.assertIn("Version: 2", status)
+                    self.assertIn("Status: install ok installed", status)
+
+    def test_auto_install_non_interactive_hides_credentials(self):
+        command = (
+            "source <(sed '/^## Init script$/,$d' \"$AUTO_INSTALL_SCRIPT\"); "
+            "INSTALL_PATH=$TEST_INSTALL_PATH; give_information_to_user"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            (Path(tmpdir) / ".env").write_text(
+                "DASHBOARD_DOMAIN=example.test\nDB_USER=private-user\n"
+                "DB_PASS=private-password\n"
+            )
+            environment = os.environ.copy()
+            environment.update(
+                AUTO_INSTALL_SCRIPT=str(
+                    Path(self.root_location) / "deploy/auto-install.sh"
+                ),
+                TEST_INSTALL_PATH=tmpdir,
+            )
+            for unattended in (False, True):
+                with self.subTest(unattended=unattended):
+                    args = [
+                        "bash",
+                        "-c",
+                        command,
+                        "bash",
+                        "--upgrade",
+                        "--version",
+                        "edge",
+                    ]
+                    if unattended:
+                        args.append("--non-interactive")
+                    result = subprocess.run(
+                        args, env=environment, capture_output=True, text=True, timeout=5
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("example.test", result.stdout)
+                    if unattended:
+                        self.assertNotIn("private-user", result.stdout + result.stderr)
+                        self.assertNotIn(
+                            "private-password", result.stdout + result.stderr
+                        )
+                        self.assertIn("credentials are stored", result.stdout)
+                    else:
+                        self.assertIn("private-user", result.stdout)
+                        self.assertIn("private-password", result.stdout)
+
+    def test_auto_install_staging_failures_preserve_files(self):
+        script = Path(self.root_location) / "tests/scripts/auto_install.sh"
+        for alias in ("directory", "linked-directory"):
+            with self.subTest(alias=alias):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    checkout = root / "checkout"
+                    checkout.mkdir()
+                    original = "DB_PASS=original\n"
+                    (checkout / ".env").write_text(original)
+                    backup = root / "backup.env"
+                    backup.write_text("previous backup\n")
+                    supplied = root / "supplied.env"
+                    supplied.write_text("DB_PASS=supplied\n")
+                    directory = root / "unrelated"
+                    directory.mkdir()
+                    (directory / "keep.txt").write_text("keep me")
+                    staging = root / "config.env"
+                    if alias == "directory":
+                        directory.rename(staging)
+                        directory = staging
+                    else:
+                        staging.symlink_to(directory, target_is_directory=True)
+                    environment = os.environ.copy()
+                    environment.update(
+                        AUTO_INSTALL_SCRIPT=str(
+                            Path(self.root_location) / "deploy/auto-install.sh"
+                        ),
+                        TEST_INSTALL_PATH=str(checkout),
+                        TEST_ENV_BACKUP=str(backup),
+                        TEST_ENV_USER=str(staging),
+                        TEST_LOG_FILE=str(root / "install.log"),
+                        TEST_ACTION="install",
+                        TEST_REPLACE_CHECKOUT="true",
+                    )
+                    args = [
+                        "bash",
+                        str(script),
+                        "--non-interactive",
+                        "--version",
+                        "edge",
+                        "--env-file",
+                        str(supplied),
+                    ]
+                    result = subprocess.run(
+                        args, env=environment, capture_output=True, text=True, timeout=5
+                    )
+                    self.assertEqual(
+                        result.returncode, 1, result.stdout + result.stderr
+                    )
+                    self.assertIn("staging", result.stdout.lower())
+                    self.assertEqual((directory / "keep.txt").read_text(), "keep me")
+                    self.assertEqual((checkout / ".env").read_text(), original)
+                    self.assertEqual(backup.read_text(), "previous backup\n")
+                    self.assertEqual(supplied.read_text(), "DB_PASS=supplied\n")
+                    self.assertFalse((checkout / "started.env").exists())
 
     def test_auto_install_rejects_configuration_in_log(self):
         script = Path(self.root_location) / "deploy/auto-install.sh"
