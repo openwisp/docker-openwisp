@@ -162,6 +162,58 @@ class Test1Dashboard(BaseTestUtils, unittest.TestCase):
             "Channels Redis host must have an unlimited socket timeout.",
         )
 
+    def _firmware_beat_schedule(self, **environment):
+        script = Path(__file__).parent / "scripts" / "firmware_schedule.py"
+        output, _ = self._execute_django_shell_command(
+            script.read_text(),
+            environment={
+                "TEST_FIRMWARE_SCHEDULE": json.dumps(
+                    {
+                        "USE_OPENWISP_FIRMWARE": "True",
+                        "USE_OPENWISP_CELERY_FIRMWARE": "True",
+                        **environment,
+                    }
+                )
+            },
+        )
+        return json.loads(output.strip().splitlines()[-1])
+
+    def test_firmware_beat_schedule_defaults(self):
+        self.assertEqual(
+            self._firmware_beat_schedule(),
+            {
+                "openwisp_firmware_upgrader.tasks.check_pending_upgrades": 600,
+                "openwisp_firmware_upgrader.tasks.send_pending_upgrade_reminders": 604800,  # noqa: E501
+                "openwisp_firmware_upgrader.tasks.execute_scheduled_upgrades": 60,
+            },
+        )
+
+    def test_firmware_beat_schedule_interval_overrides(self):
+        self.assertEqual(
+            self._firmware_beat_schedule(
+                OPENWISP_FIRMWARE_UPGRADER_CHECK_PENDING_FREQUENCY="2",
+                OPENWISP_FIRMWARE_UPGRADER_REMINDER_FREQUENCY="30",
+                OPENWISP_FIRMWARE_UPGRADER_SCHEDULED_UPGRADE_FREQUENCY="5",
+            ),
+            {
+                "openwisp_firmware_upgrader.tasks.check_pending_upgrades": 120,
+                "openwisp_firmware_upgrader.tasks.send_pending_upgrade_reminders": 1800,
+                "openwisp_firmware_upgrader.tasks.execute_scheduled_upgrades": 300,
+            },
+        )
+
+    def test_firmware_beat_schedule_requires_both_feature_flags(self):
+        with self.subTest("Firmware module disabled"):
+            self.assertEqual(
+                self._firmware_beat_schedule(USE_OPENWISP_FIRMWARE="False"), {}
+            )
+
+        with self.subTest("Firmware worker disabled"):
+            self.assertEqual(
+                self._firmware_beat_schedule(USE_OPENWISP_CELERY_FIRMWARE="False"),
+                {},
+            )
+
 
 class TestInitialData(BaseTestUtils, unittest.TestCase):
     """Tests for default data created before the dashboard starts."""
@@ -905,8 +957,11 @@ class TestServices(FunctionalTestUtils, unittest.TestCase):
             "openwisp_controller.subnet_division.tasks.update_subnet_division_index",
             "openwisp_controller.subnet_division.tasks.update_subnet_name_description",
             "openwisp_firmware_upgrader.tasks.batch_upgrade_operation",
+            "openwisp_firmware_upgrader.tasks.check_pending_upgrades",
             "openwisp_firmware_upgrader.tasks.create_all_device_firmwares",
             "openwisp_firmware_upgrader.tasks.create_device_firmware",
+            "openwisp_firmware_upgrader.tasks.retry_pending_upgrade",
+            "openwisp_firmware_upgrader.tasks.send_pending_upgrade_reminders",
             "openwisp_firmware_upgrader.tasks.upgrade_firmware",
             "openwisp_monitoring.check.tasks.auto_create_check",
             "openwisp_monitoring.check.tasks.perform_check",
