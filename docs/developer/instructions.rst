@@ -96,7 +96,10 @@ Finish Setup and Run Tests
 
    .. code-block:: bash
 
-       make runtests
+       docker compose up -d
+       ./runtests
+
+   When finished, stop the containers with ``docker compose stop``.
 
 4. To run a single test suite, use the following command:
 
@@ -104,7 +107,13 @@ Finish Setup and Run Tests
 
        ./runtests <TestSuite>.<TestCase>
 
-The entry point requires a running Compose stack.
+The integration tests require a running Compose stack.
+
+To run only the test-entry-point checks, use:
+
+.. code-block:: bash
+
+    ./runtests tests/test_ci_entrypoint.py
 
 Run Quality Assurance Checks
 ----------------------------
