@@ -92,15 +92,25 @@ class CiEntrypointTests(unittest.TestCase):
         )
 
     def test_focused_ci_test_uses_entry_point(self):
-        with patch.object(sys, "argv", ["runtests", "tests/test_ci_installer.py"]):
-            with patch("subprocess.call", return_value=0) as call:
-                with self.assertRaises(SystemExit) as result:
-                    runpy.run_path(str(ROOT / "runtests"), run_name="__main__")
-        self.assertEqual(result.exception.code, 0)
-        self.assertEqual(
-            " ".join(call.call_args.args[0]),
-            f"{sys.executable} -m unittest discover -s tests -p test_ci_installer.py",
-        )
+        for name in ("test_ci_installer.py", "test_ci_apt_cache.py"):
+            with self.subTest(name=name):
+                with patch.object(sys, "argv", ["runtests", f"tests/{name}"]):
+                    with patch("subprocess.call", return_value=0) as call:
+                        with self.assertRaises(SystemExit) as result:
+                            runpy.run_path(str(ROOT / "runtests"), run_name="__main__")
+                self.assertEqual(result.exception.code, 0)
+                call.assert_called_once_with(
+                    [
+                        sys.executable,
+                        "-m",
+                        "unittest",
+                        "discover",
+                        "-s",
+                        "tests",
+                        "-p",
+                        name,
+                    ],
+                )
 
     def test_extra_test_failure_is_reported(self):
         with patch.object(sys, "argv", ["runtests"]):

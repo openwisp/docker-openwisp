@@ -17,7 +17,11 @@ from openwisp_utils.test.runner import (
 def main():
     # Make passes command-line variables in the environment without shell expansion.
     arguments = sys.argv[1:] or os.environ.get("TEST_LABELS", "").split()
-    ci_tests = ("tests/test_ci_entrypoint.py", "tests/test_ci_installer.py")
+    ci_tests = (
+        "tests/test_ci_entrypoint.py",
+        "tests/test_ci_installer.py",
+        "tests/test_ci_apt_cache.py",
+    )
     if len(arguments) == 1 and arguments[0] in ci_tests:
         pattern = Path(arguments[0]).name
     else:
@@ -48,7 +52,8 @@ def main():
                 print("Unsupported test argument: non-test class", file=sys.stderr)
                 return 2
             os.execvp(
-                "make", ["make", "develop-pythontests", f"TEST_LABELS={' '.join(arguments)}"]
+                "make",
+                ["make", "develop-pythontests", f"TEST_LABELS={' '.join(arguments)}"],
             )
         status = subprocess.call(
             ["make", "develop-pythontests", f"TEST_LABELS={' '.join(arguments)}"]
