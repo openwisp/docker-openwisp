@@ -427,6 +427,30 @@ framework.
 - **Valid Values:** STRING
 - **Default:** ``--concurrency=1``
 
+``OPENWISP_FIRMWARE_UPGRADER_CHECK_PENDING_FREQUENCY``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+- **Explanation:** (Value in minutes) Interval between checks for pending
+  firmware upgrades that are ready to be retried.
+- **Valid Values:** INTEGER.
+- **Default:** ``10``.
+
+``OPENWISP_FIRMWARE_UPGRADER_REMINDER_FREQUENCY``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+- **Explanation:** (Value in minutes) Interval between checks for pending
+  firmware upgrades that need a reminder notification.
+- **Valid Values:** INTEGER.
+- **Default:** ``10080`` (7 days).
+
+``OPENWISP_FIRMWARE_UPGRADER_SCHEDULED_UPGRADE_FREQUENCY``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+- **Explanation:** (Value in minutes) Interval between checks that start
+  scheduled firmware upgrades when their scheduled time has arrived.
+- **Valid Values:** INTEGER.
+- **Default:** ``1``.
+
 ``USE_OPENWISP_CELERY_MONITORING``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

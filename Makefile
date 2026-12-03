@@ -73,13 +73,14 @@ compose-build: base-build
 	docker compose build --parallel
 
 # Test
+.PHONY: runtests
 runtests:
 	make develop-runtests
 	docker compose stop
 
 develop-runtests:
 	docker compose up -d
-	make develop-pythontests
+	./runtests
 
 develop-pythontests:
 	# OPENWISP_TEST_OPENVPN_IMAGE is used in tests to run OpenVPN tests with the

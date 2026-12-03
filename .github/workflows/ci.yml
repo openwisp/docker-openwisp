@@ -79,9 +79,6 @@ jobs:
           # The auto-install script uses production mode, so disable metrics explicitly.
           printf '\nMETRIC_COLLECTION=False\n' >> .env
 
-      - name: CI entry point tests
-        run: ./runtests --ci-tests
-
       - name: QA checks
         run: ./run-qa-checks
 
