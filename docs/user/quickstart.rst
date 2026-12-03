@@ -111,8 +111,9 @@ selected version, and sets ``DEV_MODE=False``.
 ``--non-interactive`` requires both ``--version`` and ``--env-file`` for
 installation. Missing values or unreadable files cause an error before
 system setup begins. Unsupported operating systems are rejected without
-asking for confirmation. Without ``--non-interactive``, omitted options
-are prompted for as usual; piped answers remain supported.
+asking for confirmation. Git terminal credential prompts are disabled in
+this mode. Without ``--non-interactive``, omitted options are prompted for
+as usual; piped answers remain supported.
 
 The auto-install script maintains a log, which is useful for debugging or
 checking the real-time output of the script. You can view the log by
@@ -145,7 +146,14 @@ settings:
     sudo bash auto-install.sh --upgrade /srv/openwisp --non-interactive --version edge
 
 ``--env-file`` is not accepted with ``--upgrade`` because upgrades restore
-the existing installation's configuration.
+the existing installation's configuration. The selected Git branch or
+release tag is checked before replacing the checkout. If this check fails,
+the checkout and its configuration backup are left unchanged.
+
+A later clone failure can still occur after the old checkout is removed.
+The error then identifies the saved ``backup.env``. Fix the download issue
+and retry the upgrade with the same installation directory; the saved
+settings are restored. Keep ``backup.env`` until the upgrade succeeds.
 
 The upgrade requires Docker Compose 2.33.1 or later. If Compose is missing
 or older, the script stops before replacing the existing installation.

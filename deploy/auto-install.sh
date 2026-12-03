@@ -86,7 +86,9 @@ apt_dependenices_setup() {
 get_version_from_user() {
 	if [[ -z "$openwisp_version" ]]; then
 		echo -ne "${GRN}OpenWISP Version (leave blank for latest stable release): ${NON}"
-		IFS= read -r openwisp_version || [[ -n "$openwisp_version" ]] || error_msg "No version input received."
+		read -r openwisp_version || [[ -n "$openwisp_version" ]] || error_msg "No version input received."
+		# Trim CRLF and any whitespace before the carriage return in piped answers.
+		openwisp_version="${openwisp_version%"${openwisp_version##*[![:space:]]}"}"
 	fi
 	if [[ -z "$openwisp_version" ]]; then
 		openwisp_version=$(curl -L --silent https://api.github.com/repos/openwisp/docker-openwisp/releases/latest | jq -r .tag_name)
@@ -108,11 +110,8 @@ setup_docker() {
 
 download_docker_openwisp() {
 	local openwisp_version="$1"
+	local backup_created=false
 	start_step "Downloading docker-openwisp..."
-	if [[ -f "$INSTALL_PATH/.env" ]]; then
-		mv "$INSTALL_PATH/.env" "$ENV_BACKUP" &>>"$LOG_FILE"
-		rm -rf "$INSTALL_PATH" &>>"$LOG_FILE"
-	fi
 	if [ -z "$GIT_BRANCH" ]; then
 		if [[ "$openwisp_version" == "edge" ]]; then
 			GIT_BRANCH="master"
@@ -121,7 +120,22 @@ download_docker_openwisp() {
 		fi
 	fi
 
-	git clone "$GIT_PATH" "$INSTALL_PATH" --depth 1 --branch "$GIT_BRANCH" &>>"$LOG_FILE"
+	# Check the exact ref before replacing an existing checkout or its backup.
+	if ! git check-ref-format "refs/heads/$GIT_BRANCH" &>>"$LOG_FILE" ||
+		! git ls-remote --exit-code -- "$GIT_PATH" "refs/heads/$GIT_BRANCH" "refs/tags/$GIT_BRANCH" &>>"$LOG_FILE"; then
+		error_msg "Cannot find or access version/branch '$GIT_BRANCH'."
+	fi
+	if [[ -f "$INSTALL_PATH/.env" ]]; then
+		mv "$INSTALL_PATH/.env" "$ENV_BACKUP" &>>"$LOG_FILE" || error_msg "Saving the existing configuration failed."
+		backup_created=true
+		rm -rf "$INSTALL_PATH" &>>"$LOG_FILE"
+	fi
+	if ! git clone --depth 1 --branch "$GIT_BRANCH" -- "$GIT_PATH" "$INSTALL_PATH" &>>"$LOG_FILE"; then
+		if [[ "$backup_created" == true ]]; then
+			error_msg "docker-openwisp download failed. Previous settings were saved to $ENV_BACKUP. Retry with the same installation directory after fixing the download."
+		fi
+		error_msg "docker-openwisp download failed. Check $INSTALL_PATH before retrying."
+	fi
 }
 
 setup_docker_openwisp() {
@@ -130,7 +144,8 @@ setup_docker_openwisp() {
 	get_version_from_user
 	if [[ -z "$env_path" ]]; then
 		echo -ne ${GRN}"Do you have .env file? Enter filepath (leave blank for ad-hoc configuration): "${NON}
-		IFS= read -r env_path || [[ -n "$env_path" ]] || error_msg "No configuration input received."
+		read -r env_path || [[ -n "$env_path" ]] || error_msg "No configuration input received."
+		env_path="${env_path%"${env_path##*[![:space:]]}"}"
 	fi
 	if [[ ! -f "$env_path" && "$non_interactive" != true ]]; then
 		# Prevent issues when users reinstall carelessly
@@ -459,6 +474,10 @@ if [[ "$action" != "help" ]]; then
 		fi
 		env_path=$(realpath "$env_path") || exit 1
 	fi
+fi
+
+if [[ "$non_interactive" == true ]]; then
+	export GIT_TERMINAL_PROMPT=0
 fi
 
 # Define dependent paths after the installation path is decided.

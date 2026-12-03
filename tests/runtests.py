@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -2203,20 +2204,36 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
         script = Path(self.root_location) / "deploy" / "auto-install.sh"
         command = (
             "source <(sed '/^## Init script$/,$d' \"$AUTO_INSTALL_SCRIPT\"); "
-            'printf "%s|%s" "$action" "$USER_INSTALL_PATH"'
+            'printf "%s|%s" "$action" "$USER_INSTALL_PATH"; '
+            'bash -c \'printf "|%s" "${GIT_TERMINAL_PROMPT-unset}"\''
         )
         environment = os.environ.copy()
         environment["AUTO_INSTALL_SCRIPT"] = str(script)
+        environment["GIT_TERMINAL_PROMPT"] = "1"
         cases = (
             (
                 ("--install", "/srv/openwisp installation"),
-                "install|/srv/openwisp installation",
+                "install|/srv/openwisp installation|1",
             ),
             (
                 ("--upgrade", "/srv/openwisp installation"),
-                "upgrade|/srv/openwisp installation",
+                "upgrade|/srv/openwisp installation|1",
             ),
-            (("--upgrade", "--help"), "help|/opt/openwisp"),
+            (("--upgrade", "--help"), "help|/opt/openwisp|1"),
+            (
+                ("--install", "/srv/openwisp installation", "--version", "edge"),
+                "install|/srv/openwisp installation|1",
+            ),
+            (
+                (
+                    "--upgrade",
+                    "/srv/openwisp installation",
+                    "--non-interactive",
+                    "--version",
+                    "edge",
+                ),
+                "upgrade|/srv/openwisp installation|0",
+            ),
         )
         for arguments, expected in cases:
             with self.subTest(arguments=arguments):
@@ -2260,6 +2277,140 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                 self.assertIn(message, result.stderr)
                 self.assertNotIn("Checking your system capabilities", result.stdout)
 
+    def test_auto_install_download_validates_version_before_replacing_checkout(self):
+        """Invalid releases and unavailable repositories preserve existing files."""
+        script = Path(self.root_location) / "tests/scripts/auto_install_download.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmpdir = Path(tmpdir)
+            repository = tmpdir / "repository"
+            subprocess.run(
+                ["git", "init", "--initial-branch=master", str(repository)],
+                check=True,
+                capture_output=True,
+            )
+            (repository / ".env").write_text("DEV_MODE=True\n")
+            subprocess.run(
+                ["git", "-C", str(repository), "add", ".env"],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(repository),
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-m",
+                    "Initial checkout",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                ["git", "-C", str(repository), "tag", "26.09.3"],
+                check=True,
+                capture_output=True,
+            )
+            broken_repository = tmpdir / "broken-repository"
+            shutil.copytree(repository, broken_repository)
+            for object_file in (broken_repository / ".git/objects").rglob("*"):
+                if object_file.is_file():
+                    object_file.unlink()
+            cases = (
+                ("missing-release", repository, "", "invalid-ref"),
+                ("mast*", repository, "", "invalid-ref"),
+                ("edge", tmpdir / "missing-repository", "", "invalid-ref"),
+                ("edge", repository, "missing-branch", "invalid-ref"),
+                ("edge", repository, "", "success"),
+                ("26.09.3", repository, "", "success"),
+                ("edge", repository, "master", "success"),
+                ("edge", repository, "", "occupied-path"),
+                ("edge", broken_repository, "", "broken-clone"),
+            )
+            for index, (version, remote, branch, outcome) in enumerate(cases):
+                with self.subTest(
+                    version=version, remote=remote.name, branch=branch, outcome=outcome
+                ):
+                    directory = tmpdir / str(index)
+                    checkout = directory / "existing checkout"
+                    checkout.mkdir(parents=True)
+                    content = "DB_PASS=existing-password\n"
+                    if outcome != "occupied-path":
+                        (checkout / ".env").write_text(content)
+                    (checkout / "keep.txt").write_text("existing checkout")
+                    backup = directory / "backup.env"
+                    backup.write_text("previous backup\n")
+                    environment = os.environ.copy()
+                    environment.update(
+                        {
+                            "AUTO_INSTALL_SCRIPT": str(
+                                Path(self.root_location) / "deploy/auto-install.sh"
+                            ),
+                            "GIT_PATH": str(remote),
+                            "GIT_BRANCH": branch,
+                            "TEST_INSTALL_PATH": str(checkout),
+                            "TEST_ENV_BACKUP": str(backup),
+                            "TEST_LOG_FILE": str(directory / "install.log"),
+                        }
+                    )
+                    result = subprocess.run(
+                        [
+                            "bash",
+                            str(script),
+                            "--upgrade",
+                            "--non-interactive",
+                            "--version",
+                            version,
+                        ],
+                        env=environment,
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
+                    if outcome == "success":
+                        self.assertEqual(
+                            result.returncode, 0, result.stdout + result.stderr
+                        )
+                        self.assertEqual(backup.read_text(), content)
+                        self.assertEqual(
+                            (checkout / ".env").read_text(), "DEV_MODE=True\n"
+                        )
+                        self.assertFalse((checkout / "keep.txt").exists())
+                    elif outcome == "broken-clone":
+                        self.assertEqual(
+                            result.returncode, 1, result.stdout + result.stderr
+                        )
+                        self.assertNotIn("Download completed.", result.stdout)
+                        self.assertIn(str(backup), result.stdout)
+                        self.assertIn("Retry", result.stdout)
+                        self.assertEqual(backup.read_text(), content)
+                    elif outcome == "occupied-path":
+                        self.assertEqual(
+                            result.returncode, 1, result.stdout + result.stderr
+                        )
+                        self.assertNotIn("Download completed.", result.stdout)
+                        self.assertEqual(
+                            (checkout / "keep.txt").read_text(), "existing checkout"
+                        )
+                        self.assertEqual(backup.read_text(), "previous backup\n")
+                        self.assertNotIn(str(backup), result.stdout)
+                    else:
+                        self.assertTrue(
+                            (checkout / "keep.txt").is_file(),
+                            "Failed download removed the existing checkout.",
+                        )
+                        self.assertEqual((checkout / ".env").read_text(), content)
+                        self.assertEqual(backup.read_text(), "previous backup\n")
+                        self.assertEqual(
+                            result.returncode, 1, result.stdout + result.stderr
+                        )
+
     def test_auto_install_options_preserve_configuration(self):
         """Preserve supplied settings when staging and replacing the checkout."""
         script = Path(self.root_location) / "tests/scripts/auto_install.sh"
@@ -2283,6 +2434,12 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                 "26.09.3",
             ),
             ("install", [], "edge\nsupplied config.env\n", "edge"),
+            ("install", [], "edge\r\nsupplied config.env\r\n", "edge"),
+            ("install", [], "  edge \r\n  supplied config.env \r\n", "edge"),
+            ("upgrade", ["--upgrade"], "edge\r\n", "edge"),
+            ("install", [], "  edge \n  supplied config.env \n", "edge"),
+            ("upgrade", ["--upgrade"], "  edge \n", "edge"),
+            ("install", [], "\tedge\t\n\tsupplied config.env\t", "edge"),
             ("install", ["--version", "edge"], "supplied config.env\n", "edge"),
             ("install", ["--env-file", "supplied config.env"], "26.09.3\n", "26.09.3"),
             ("install", [], "edge\nsupplied config.env", "edge"),
@@ -2370,6 +2527,7 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                         "OPENWISP_VERSION=old", f"OPENWISP_VERSION={version}"
                     ).replace("DEV_MODE=True", "DEV_MODE=False")
                     self.assertFalse((install_path / ".env").is_symlink())
+                    self.assertNotIn(b"\r", (install_path / "started.env").read_bytes())
                     self.assertEqual(
                         sorted((install_path / "started.env").read_text().splitlines()),
                         sorted(expected.splitlines()),
