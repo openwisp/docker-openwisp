@@ -231,6 +231,7 @@ These are the variables that can be changed:
 - ``OPENWISP_NOTIFICATION_SOURCE``
 - ``OPENWISP_TOPOLOGY_SOURCE``
 - ``OPENWISP_RADIUS_SOURCE``
+- ``OPENWISP_WEBSHELL_SOURCE``
 - ``OPENWISP_IPAM_SOURCE``
 - ``OPENWISP_USERS_SOURCE``
 - ``OPENWISP_UTILS_SOURCE``
@@ -267,6 +268,7 @@ that service, however, there are additional steps for some images:
   to ``False``.
 - ``openwisp-radius`` : Set the ``USE_OPENWISP_RADIUS`` variable to
   ``False``.
+- ``openwisp-webshell``: Set ``USE_OPENWISP_WEBSHELL`` to ``False``.
 - ``openwisp-postgres``: If you are using a separate database instance,
 
   - Ensure your database instance is reachable by the following OpenWISP

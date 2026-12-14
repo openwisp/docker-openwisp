@@ -44,6 +44,8 @@ INSTALLED_APPS = [
     "openwisp_utils.admin_theme",
     "django.contrib.admin",
     "django.forms",
+    # Web Shell extends the registered device admin after admin autodiscovery.
+    "openwisp_webshell",
     # other dependencies
     "sortedm2m",
     "reversion",
