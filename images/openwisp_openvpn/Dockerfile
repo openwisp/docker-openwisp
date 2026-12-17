@@ -1,5 +1,5 @@
 # hadolint ignore=DL3007
-FROM lisenet/openvpn:2.7.9
+FROM lisenet/openvpn:2.7.10
 
 # hadolint ignore=DL3018
 RUN apk add --no-cache \
