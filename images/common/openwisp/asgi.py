@@ -41,6 +41,11 @@ if env_bool(os.environ["USE_OPENWISP_RADIUS"]):
 
     routes.extend(radius_routes)
 
+if env_bool(os.environ.get("USE_OPENWISP_WEBSHELL")):
+    from openwisp_webshell.channels.routing import get_routes as get_webshell_routes
+
+    routes.extend(get_webshell_routes())
+
 application = ProtocolTypeRouter(
     {
         "http": django_asgi_app,

@@ -42,6 +42,11 @@ RUN pip install --no-cache-dir --user --upgrade ${OPENWISP_TOPOLOGY_SOURCE}
 ARG OPENWISP_RADIUS_SOURCE="https://github.com/openwisp/openwisp-radius/archive/refs/heads/1.4.tar.gz"
 # hadolint ignore=DL3013
 RUN pip install --no-cache-dir --user --upgrade ${OPENWISP_RADIUS_SOURCE}
+# TODO: Update to master when https://github.com/openwisp/openwisp-webshell/pull/2 is merged
+# Use the Web Shell feature branch until its package merges into master.
+ARG OPENWISP_WEBSHELL_SOURCE="https://github.com/openwisp/openwisp-webshell/archive/refs/heads/issues/1-initial-webshell.tar.gz"
+# hadolint ignore=DL3013
+RUN pip install --no-cache-dir --user --upgrade ${OPENWISP_WEBSHELL_SOURCE}
 
 # here we try to install custom versions of the modules only if the
 # supplied argument does not equal the default value, because
@@ -167,6 +172,7 @@ ENV DASHBOARD_APP_SERVICE=dashboard \
     USE_OPENWISP_TOPOLOGY=True \
     USE_OPENWISP_FIRMWARE=True \
     USE_OPENWISP_MONITORING=True \
+    USE_OPENWISP_WEBSHELL=True \
     USE_OPENWISP_CELERY_TASK_ROUTES_DEFAULTS=True \
     # Celery-beat Configurations
     CRON_DELETE_OLD_RADACCT=365 \

@@ -32,6 +32,8 @@ INSTALLED_APPS = [
     "openwisp_utils.admin_theme",
     "django.contrib.admin",
     "django.forms",
+    # Web Shell provides the WebSocket consumer in this service.
+    "openwisp_webshell",
     # other dependencies
     "sortedm2m",
     "reversion",

@@ -214,6 +214,68 @@ class Test1Dashboard(BaseTestUtils, unittest.TestCase):
                 {},
             )
 
+    def test_webshell_is_enabled_in_dashboard_and_websocket_by_default(self):
+        dashboard_output, _ = self._execute_django_shell_command(
+            "from django.conf import settings\n"
+            "from django.urls import NoReverseMatch, reverse\n"
+            "try:\n"
+            "    reverse('admin:config_device_open_terminal', "
+            "args=['00000000-0000-0000-0000-000000000000'])\n"
+            "    terminal_view_exists = True\n"
+            "except NoReverseMatch:\n"
+            "    terminal_view_exists = False\n"
+            "print('openwisp_webshell' in settings.INSTALLED_APPS, "
+            "terminal_view_exists)"
+        )
+        websocket_output, _ = self._execute_django_shell_command(
+            "from openwisp.asgi import routes; "
+            "print(any(str(route.pattern) == "
+            "'ws/webshell/<uuid:device_id>/' for route in routes))",
+            service="websocket",
+        )
+        self.assertEqual(
+            dashboard_output.strip().splitlines()[-1],
+            "True True",
+            "Dashboard must install the Web Shell app and expose its terminal view.",
+        )
+        self.assertEqual(
+            websocket_output.strip().splitlines()[-1],
+            "True",
+            "Websocket service must route Web Shell terminal connections by default.",
+        )
+
+    def test_webshell_can_be_disabled(self):
+        dashboard_output, _ = self._execute_django_shell_command(
+            "from django.conf import settings\n"
+            "from django.urls import NoReverseMatch, reverse\n"
+            "try:\n"
+            "    reverse('admin:config_device_open_terminal', "
+            "args=['00000000-0000-0000-0000-000000000000'])\n"
+            "    terminal_view_exists = True\n"
+            "except NoReverseMatch:\n"
+            "    terminal_view_exists = False\n"
+            "print('openwisp_webshell' in settings.INSTALLED_APPS, "
+            "terminal_view_exists)",
+            environment={"USE_OPENWISP_WEBSHELL": "False"},
+        )
+        websocket_output, _ = self._execute_django_shell_command(
+            "from openwisp.asgi import routes; "
+            "print(any(str(route.pattern) == "
+            "'ws/webshell/<uuid:device_id>/' for route in routes))",
+            service="websocket",
+            environment={"USE_OPENWISP_WEBSHELL": "False"},
+        )
+        self.assertEqual(
+            dashboard_output.strip().splitlines()[-1],
+            "False False",
+            "Dashboard must omit the Web Shell app and terminal view when disabled.",
+        )
+        self.assertEqual(
+            websocket_output.strip().splitlines()[-1],
+            "False",
+            "Websocket service must omit Web Shell routes when it is disabled.",
+        )
+
 
 class TestInitialData(BaseTestUtils, unittest.TestCase):
     """Tests for default data created before the dashboard starts."""

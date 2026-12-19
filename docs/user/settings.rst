@@ -652,6 +652,14 @@ These options allow to disable the optional OpenWISP modules.
 - **Valid Values:** ``True``, ``False``.
 - **Default:** ``True``.
 
+``USE_OPENWISP_WEBSHELL``
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+- **Explanation:** Whether the :doc:`Web Shell </webshell/index>` module
+  is enabled or not.
+- **Valid Values:** ``True``, ``False``.
+- **Default:** ``True``.
+
 .. _docker_postgresql_db_settings:
 
 PostgreSQL Database

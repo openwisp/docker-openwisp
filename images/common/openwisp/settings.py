@@ -478,6 +478,11 @@ if (
     and "openwisp_firmware_upgrader" in INSTALLED_APPS
 ):
     INSTALLED_APPS.remove("openwisp_firmware_upgrader")
+if (
+    not env_bool(os.environ.get("USE_OPENWISP_WEBSHELL"))
+    and "openwisp_webshell" in INSTALLED_APPS
+):
+    INSTALLED_APPS.remove("openwisp_webshell")
 if not env_bool(os.environ["USE_OPENWISP_MONITORING"]):
     if "openwisp_monitoring.monitoring" in INSTALLED_APPS:
         INSTALLED_APPS.remove("openwisp_monitoring.monitoring")
