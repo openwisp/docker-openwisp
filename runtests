@@ -2,16 +2,61 @@
 """Run integration tests against an already running Compose stack."""
 
 import ast
+import json
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from openwisp_utils.test.runner import (
     TEST_CLASS_LABEL_PATTERN,
     InvalidTestArgument,
     parse_test_arguments,
 )
+
+
+def get_integration_hosts():
+    config_path = Path(os.environ.get("OPENWISP_TEST_CONFIG", "tests/config.json"))
+    try:
+        config = json.loads(config_path.read_text())
+    except (OSError, ValueError):
+        return []
+    hosts = []
+    for key in ("app_url", "api_url"):
+        host = urlsplit(str(config.get(key, ""))).hostname
+        if host and host not in hosts:
+            hosts.append(host)
+    return hosts
+
+
+def unresolved_hosts(hosts, resolve=None):
+    resolve = resolve or socket.getaddrinfo
+    unresolved = []
+    for host in hosts:
+        try:
+            resolve(host, None)
+        except OSError:
+            unresolved.append(host)
+    return unresolved
+
+
+def check_integration_hosts():
+    hosts = get_integration_hosts()
+    unresolved = unresolved_hosts(hosts)
+    if not unresolved:
+        return True
+    print(
+        "ERROR: the integration test hostnames could not be resolved: "
+        f"{', '.join(unresolved)}\n"
+        "Add the configured domains to /etc/hosts before running the "
+        "integration tests, for example:\n\n"
+        f'  echo "127.0.0.1 {" ".join(hosts)}" | sudo tee -a /etc/hosts\n\n'
+        "See docs/developer/instructions.rst for details.",
+        file=sys.stderr,
+    )
+    return False
 
 
 def main():
@@ -21,6 +66,7 @@ def main():
         "tests/test_ci_entrypoint.py",
         "tests/test_ci_installer.py",
         "tests/test_ci_apt_cache.py",
+        "tests/test_ci_hosts.py",
     )
     if len(arguments) == 1 and arguments[0] in ci_tests:
         pattern = Path(arguments[0]).name
@@ -51,10 +97,14 @@ def main():
             if any(label not in classes for label in labels):
                 print("Unsupported test argument: non-test class", file=sys.stderr)
                 return 2
+            if not check_integration_hosts():
+                return 1
             os.execvp(
                 "make",
                 ["make", "develop-pythontests", f"TEST_LABELS={' '.join(arguments)}"],
             )
+        if not check_integration_hosts():
+            return 1
         status = subprocess.call(
             ["make", "develop-pythontests", f"TEST_LABELS={' '.join(arguments)}"]
         )

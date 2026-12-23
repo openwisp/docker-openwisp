@@ -48,6 +48,10 @@ Building and Running Images
 Running Tests
 -------------
 
+The integration tests require the configured domains to resolve to
+``localhost``. Follow the host file setup instructions above before running
+them.
+
 You can run tests using either ``geckodriver`` (Firefox) or
 ``chromedriver`` (Chromium).
 

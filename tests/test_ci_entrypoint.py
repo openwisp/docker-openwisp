@@ -16,6 +16,11 @@ ROOT = Path(__file__).resolve().parent.parent
 
 @patch.dict(os.environ, {"TEST_LABELS": ""})
 class CiEntrypointTests(unittest.TestCase):
+    def setUp(self):
+        patcher = patch("socket.getaddrinfo")
+        self.getaddrinfo = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def run_script(self, *arguments, status=0):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -92,7 +97,11 @@ class CiEntrypointTests(unittest.TestCase):
         )
 
     def test_focused_ci_test_uses_entry_point(self):
-        for name in ("test_ci_installer.py", "test_ci_apt_cache.py"):
+        for name in (
+            "test_ci_installer.py",
+            "test_ci_apt_cache.py",
+            "test_ci_hosts.py",
+        ):
             with self.subTest(name=name):
                 with patch.object(sys, "argv", ["runtests", f"tests/{name}"]):
                     with patch("subprocess.call", return_value=0) as call:
