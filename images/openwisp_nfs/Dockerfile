@@ -1,4 +1,4 @@
-FROM alpine:3.24
+FROM alpine:3.25
 
 # hadolint ignore=DL3018
 RUN apk add --no-cache --update --verbose \
