@@ -2217,6 +2217,7 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                 "upgrade|/srv/openwisp installation",
             ),
             (("--upgrade", "--help"), "help|/opt/openwisp"),
+            (("--env-file", "/missing/.env", "--help"), "help|/opt/openwisp"),
         )
         for arguments, expected in cases:
             with self.subTest(arguments=arguments):
@@ -2229,6 +2230,79 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, expected)
+
+    def test_auto_install_invalid_arguments(self):
+        script = Path(self.root_location) / "deploy" / "auto-install.sh"
+        # Stop before the installation starts
+        command = "source <(sed '/^## Init script$/,$d' \"$AUTO_INSTALL_SCRIPT\")"
+        environment = os.environ.copy()
+        environment["AUTO_INSTALL_SCRIPT"] = str(script)
+        cases = (
+            (("--version",), "--version requires a value."),
+            (("--env-file", "--version", "edge"), "--env-file requires a value."),
+            (("--env-file", "/"), "/ is not an existing file."),
+            (
+                ("--upgrade", "--env-file", str(script)),
+                "--env-file cannot be used with --upgrade.",
+            ),
+        )
+        for arguments, expected in cases:
+            with self.subTest(arguments=arguments):
+                result = subprocess.run(
+                    ["bash", "-c", command, "auto-install.sh", *arguments],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    env=environment,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(expected, result.stderr)
+
+    def test_auto_install_options_skip_prompts(self):
+        script = Path(self.root_location) / "tests/scripts/auto_install.sh"
+        auto_install_script = Path(self.root_location) / "deploy/auto-install.sh"
+        cases = (
+            ("install", ("--version", "26.09.3", "--env-file", "custom.env")),
+            ("upgrade", ("--upgrade", "--version", "26.09.3")),
+        )
+        for action, arguments in cases:
+            with self.subTest(action=action):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    tmpdir = Path(tmpdir)
+                    install_path = tmpdir / "install"
+                    install_path.mkdir()
+                    (install_path / ".env").write_text("OPENWISP_VERSION=edge\n")
+                    custom_file = tmpdir / "custom.env"
+                    custom_file.write_text("DASHBOARD_DOMAIN=dashboard.example.com\n")
+                    environment = os.environ.copy()
+                    environment.update(
+                        {
+                            "AUTO_INSTALL_SCRIPT": str(auto_install_script),
+                            # Must be ignored, only the option can set it
+                            "env_path": "/missing/.env",
+                            "TEST_ACTION": action,
+                            "TEST_ENV_BACKUP": str(custom_file),
+                            "TEST_INSTALL_PATH": str(install_path),
+                            "TEST_LOG_FILE": str(tmpdir / "auto-install.log"),
+                        }
+                    )
+                    result = subprocess.run(
+                        ["bash", str(script), *arguments],
+                        cwd=tmpdir,
+                        stdin=subprocess.DEVNULL,
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                        env=environment,
+                    )
+                    self.assertEqual(
+                        result.returncode, 0, result.stdout + result.stderr
+                    )
+                    self.assertNotIn("leave blank", result.stdout)
+                    content = (install_path / ".env").read_text().splitlines()
+                    self.assertIn("OPENWISP_VERSION=26.09.3", content)
+                    self.assertIn("DASHBOARD_DOMAIN=dashboard.example.com", content)
 
     def test_auto_install_upgrade_checks_compose_before_download(self):
         script = Path(self.root_location) / "tests/scripts/auto_install.sh"
@@ -2511,6 +2585,8 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                         "TEST_LOG_FILE": str(tmpdir / "auto-install.log"),
                         "TEST_ACTION": action,
                         "TEST_OPENWISP_VERSION": version,
+                        # Must be ignored, only the option can set it
+                        "openwisp_version": "stray",
                     }
                 )
                 result = subprocess.run(
