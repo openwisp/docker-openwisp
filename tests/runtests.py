@@ -2264,10 +2264,11 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
         auto_install_script = Path(self.root_location) / "deploy/auto-install.sh"
         cases = (
             ("install", ("--version", "26.09.3", "--env-file", "custom.env")),
+            ("install", ("--version", "26.09.3", "--env-file", "install/config.env")),
             ("upgrade", ("--upgrade", "--version", "26.09.3")),
         )
         for action, arguments in cases:
-            with self.subTest(action=action):
+            with self.subTest(arguments=arguments):
                 with tempfile.TemporaryDirectory() as tmpdir:
                     tmpdir = Path(tmpdir)
                     install_path = tmpdir / "install"
@@ -2275,6 +2276,8 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                     (install_path / ".env").write_text("OPENWISP_VERSION=edge\n")
                     custom_file = tmpdir / "custom.env"
                     custom_file.write_text("DASHBOARD_DOMAIN=dashboard.example.com\n")
+                    if "install/config.env" in arguments:
+                        custom_file.rename(install_path / "config.env")
                     environment = os.environ.copy()
                     environment.update(
                         {
@@ -2303,6 +2306,38 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
                     content = (install_path / ".env").read_text().splitlines()
                     self.assertIn("OPENWISP_VERSION=26.09.3", content)
                     self.assertIn("DASHBOARD_DOMAIN=dashboard.example.com", content)
+
+    def test_auto_install_stops_if_env_file_copy_fails(self):
+        script = Path(self.root_location) / "tests/scripts/auto_install.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmpdir = Path(tmpdir)
+            (tmpdir / "custom.env").write_text("DASHBOARD_DOMAIN=example.com\n")
+            # cp refuses to write through a dangling symlink
+            (tmpdir / "config.env").symlink_to(tmpdir / "missing" / "config.env")
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "AUTO_INSTALL_SCRIPT": str(
+                        Path(self.root_location) / "deploy/auto-install.sh"
+                    ),
+                    "TEST_ACTION": "install",
+                    "TEST_ENV_BACKUP": str(tmpdir / "backup.env"),
+                    "TEST_INSTALL_PATH": str(tmpdir),
+                    "TEST_LOG_FILE": str(tmpdir / "auto-install.log"),
+                }
+            )
+            result = subprocess.run(
+                ["bash", str(script), "--version", "edge", "--env-file", "custom.env"],
+                cwd=tmpdir,
+                stdin=subprocess.DEVNULL,
+                check=False,
+                capture_output=True,
+                text=True,
+                env=environment,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("Copying custom.env to", result.stdout)
+            self.assertFalse((tmpdir / "downloaded").exists())
 
     def test_auto_install_upgrade_checks_compose_before_download(self):
         script = Path(self.root_location) / "tests/scripts/auto_install.sh"

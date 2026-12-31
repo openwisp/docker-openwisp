@@ -164,7 +164,9 @@ setup_docker_openwisp() {
 		read use_letsencrypt
 	else
 		# The download step can delete the original file, use the staged copy afterwards
-		cp "$env_path" "$ENV_USER" &>>"$LOG_FILE"
+		if [[ ! "$env_path" -ef "$ENV_USER" ]]; then
+			cp "$env_path" "$ENV_USER" &>>"$LOG_FILE" || error_msg "Copying $env_path to $ENV_USER failed."
+		fi
 		env_path="$ENV_USER"
 	fi
 	echo ""
