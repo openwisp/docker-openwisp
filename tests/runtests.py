@@ -2233,52 +2233,48 @@ class TestLocalUtils(BaseTestUtils, unittest.TestCase):
 
     def test_auto_install_options(self):
         root = Path(self.root_location)
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmpdir = Path(tmpdir)
-            install_path = tmpdir / "install"
-            install_path.mkdir()
-            environment = {
-                **os.environ,
-                "AUTO_INSTALL_SCRIPT": str(root / "deploy/auto-install.sh"),
-                "TEST_ACTION": "install",
-                "TEST_ENV_BACKUP": str(tmpdir / "backup.env"),
-                "TEST_INSTALL_PATH": str(install_path),
-                "TEST_LOG_FILE": str(tmpdir / "auto-install.log"),
-            }
-
-            def run(*arguments):
-                return subprocess.run(
+        cases = (
+            (("--version", "26.09.3", "--env-file", "custom.env"), ""),
+            (("--version", "26.09.3", "--env-file", "install/config.env"), ""),
+            (("--version",), "--version requires a value."),
+            (("--env-file", "--version"), "--env-file requires a value."),
+            (("--env-file", "/"), "/ is not an existing file."),
+            (("--upgrade", "--env-file", "custom.env"), "cannot be used with"),
+            (("--env-file", "custom.env"), "Copying custom.env to"),
+        )
+        for arguments, error in cases:
+            with self.subTest(arguments), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "custom.env").write_text("DASHBOARD_DOMAIN=custom.env\n")
+                install_path = Path(tmp) / "install"
+                # Without the installation directory the .env file cannot be copied
+                if not error:
+                    install_path.mkdir()
+                    (install_path / "config.env").write_text(
+                        "DASHBOARD_DOMAIN=install/config.env\n"
+                    )
+                result = subprocess.run(
                     ["bash", str(root / "tests/scripts/auto_install.sh"), *arguments],
-                    cwd=tmpdir,
+                    cwd=tmp,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
-                    env=environment,
+                    env={
+                        **os.environ,
+                        "AUTO_INSTALL_SCRIPT": str(root / "deploy/auto-install.sh"),
+                        "TEST_ACTION": "install",
+                        "TEST_ENV_BACKUP": f"{tmp}/backup.env",
+                        "TEST_INSTALL_PATH": str(install_path),
+                        "TEST_LOG_FILE": f"{tmp}/auto-install.log",
+                    },
                 )
-
-            for env_file in ("custom.env", "install/config.env"):
-                with self.subTest(env_file=env_file):
-                    (tmpdir / env_file).write_text("DASHBOARD_DOMAIN=example.com\n")
-                    result = run("--version", "26.09.3", "--env-file", env_file)
-                    self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(result.returncode, 1 if error else 0, result.stdout)
+                self.assertIn(error, result.stdout)
+                if not error:
                     self.assertNotIn("leave blank", result.stdout)
                     content = (install_path / ".env").read_text()
-                    self.assertIn("DASHBOARD_DOMAIN=example.com\n", content)
+                    self.assertIn(f"DASHBOARD_DOMAIN={arguments[-1]}\n", content)
                     self.assertIn("OPENWISP_VERSION=26.09.3\n", content)
-            # Make copying the .env file fail
-            (install_path / "config.env").symlink_to("missing/config.env")
-            for arguments, error in (
-                (("--version",), "--version requires a value."),
-                (("--env-file", "--version"), "--env-file requires a value."),
-                (("--env-file", "/"), "/ is not an existing file."),
-                (("--upgrade", "--env-file", "custom.env"), "cannot be used with"),
-                (("--env-file", "custom.env"), "Copying custom.env to"),
-            ):
-                with self.subTest(arguments=arguments):
-                    result = run(*arguments)
-                    self.assertEqual(result.returncode, 1, result.stdout)
-                    self.assertIn(error, result.stdout)
 
     def test_auto_install_upgrade_checks_compose_before_download(self):
         script = Path(self.root_location) / "tests/scripts/auto_install.sh"
