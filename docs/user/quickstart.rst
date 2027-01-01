@@ -96,6 +96,16 @@ different directory, pass it to the ``--install`` option:
 
     sudo bash auto-install.sh --install /srv/openwisp
 
+To install on a supported system without answering any prompt, for example
+in a CI environment, pass the version (a release number or ``edge``) and
+the path to an existing ``.env`` file:
+
+.. code-block:: bash
+
+    sudo bash auto-install.sh --version edge --env-file ./.env
+
+The ``--version`` option can also be used with ``--upgrade``.
+
 The auto-install script maintains a log, which is useful for debugging or
 checking the real-time output of the script. You can view the log by
 running the following command:

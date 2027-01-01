@@ -80,7 +80,13 @@ apt_dependenices_setup() {
 	check_status $? "Python dependencies installation failed."
 }
 
+argument_error() {
+	echo -e "${RED}$1${NON}" >&2
+	exit 1
+}
+
 get_version_from_user() {
+	[[ -z "$openwisp_version" ]] || return 0
 	echo -ne "${GRN}OpenWISP Version (leave blank for latest stable release): ${NON}"
 	read openwisp_version
 	if [[ -z "$openwisp_version" ]]; then
@@ -122,8 +128,10 @@ download_docker_openwisp() {
 setup_docker_openwisp() {
 	echo -e ${GRN}"\nOpenWISP Configuration:"${NON}
 	get_version_from_user
-	echo -ne ${GRN}"Do you have .env file? Enter filepath (leave blank for ad-hoc configuration): "${NON}
-	read env_path
+	if [[ -z "$env_path" ]]; then
+		echo -ne ${GRN}"Do you have .env file? Enter filepath (leave blank for ad-hoc configuration): "${NON}
+		read env_path
+	fi
 	if [[ ! -f "$env_path" ]]; then
 		# Prevent issues when users reinstall carelessly
 		if [[ ! -f "$INSTALL_PATH/.env" ]] && ! has_backup_with_secrets && docker volume inspect "docker-openwisp_postgres_data" &>/dev/null; then
@@ -155,7 +163,11 @@ setup_docker_openwisp() {
 		echo -ne ${GRN}"(5/5) Use Let's Encrypt SSL? (y/N, blank for no): "${NON}
 		read use_letsencrypt
 	else
-		cp "$env_path" "$ENV_USER" &>>"$LOG_FILE"
+		# The download step can delete the original file, use the staged copy afterwards
+		if [[ ! "$env_path" -ef "$ENV_USER" ]]; then
+			cp "$env_path" "$ENV_USER" &>>"$LOG_FILE" || error_msg "Copying $env_path to $ENV_USER failed."
+		fi
+		env_path="$ENV_USER"
 	fi
 	echo ""
 
@@ -368,15 +380,29 @@ init_help() {
 	echo -e "    - Ubuntu 22.04, 24.04 & 26.04\n"
 	echo -e "  -i, --install [path]: (default) Install OpenWISP. Default path is /opt/openwisp"
 	echo -e "  -u, --upgrade [path]: Change an OpenWISP installation deployed with this script"
+	echo -e "  --version <version>: Release number or edge, skips the version prompt"
+	echo -e "  --env-file <path>: Existing .env file to use, skips the configuration prompts (install only)"
 	echo -e "  -h, --help: See this help message"
 	echo -e ${NON}
 }
+
+openwisp_version=""
+env_path=""
 
 ## Parse command line arguments
 while test $# != 0; do
 	case "$1" in
 	-i | --install) action='install' ;;
 	-u | --upgrade) action='upgrade' ;;
+	--version | --env-file)
+		[[ -n "$2" && "$2" != -* ]] || argument_error "$1 requires a value."
+		if [[ "$1" == "--version" ]]; then
+			openwisp_version="$2"
+		else
+			env_path="$2"
+		fi
+		shift
+		;;
 	-h | --help) action='help' ;;
 	*) action='help' ;;
 	esac
@@ -390,6 +416,11 @@ while test $# != 0; do
 	esac
 	shift
 done
+
+if [[ -n "$env_path" && "$action" != "help" ]]; then
+	[[ "$action" != "upgrade" ]] || argument_error "--env-file cannot be used with --upgrade."
+	[[ -f "$env_path" ]] || argument_error "$env_path is not an existing file."
+fi
 
 # Define dependent paths after the installation path is decided.
 export INSTALL_PATH="${USER_INSTALL_PATH}/docker-openwisp"
